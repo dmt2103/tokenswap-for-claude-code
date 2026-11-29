@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.3 — 2026-11-29
+
+- Cursor and Antigravity: install the `.vsix` from the GitHub releases page with **Extensions: Install from VSIX…**. The README explains how.
+
 ## 0.5.2 — 2026-11-29
 
 - The README describes this version only. No other changes.

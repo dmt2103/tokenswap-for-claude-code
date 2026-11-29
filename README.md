@@ -1,28 +1,36 @@
 # TokenSwap for Claude Code
 
-Switch the account Claude Code uses in VS Code from the status bar, without signing in again.
+Switch the account Claude Code uses in VS Code, Cursor or Antigravity from the status bar, without signing in again.
 
 ## Install
 
-Search for **TokenSwap for Claude Code** in the Extensions view of VS Code, or run:
+**VS Code**: search for **TokenSwap for Claude Code** in the Extensions view, or run:
 
 ```sh
 code --install-extension dmt2103.tokenswap-for-claude-code
 ```
 
-It runs on macOS and Windows (x64 and ARM), and needs the [Claude Code extension](https://marketplace.visualstudio.com/items?itemName=anthropic.claude-code) and a Claude subscription (Pro, Max, Team or Enterprise). It uses the `claude` CLI bundled in the Claude Code extension (`claude.exe` on Windows), so nothing else needs installing.
+**Cursor and Antigravity** do not list it in their Extensions view. Download `tokenswap-for-claude-code-<version>.vsix` from the [latest release](https://github.com/dmt2103/tokenswap-for-claude-code/releases/latest), then run **Extensions: Install from VSIX…** from the Command Palette and pick the file. In Cursor you can also run:
+
+```sh
+cursor --install-extension tokenswap-for-claude-code-<version>.vsix
+```
+
+Installed this way it does not update itself: install the new `.vsix` from the releases page to update.
+
+It runs on macOS and Windows (x64 and ARM), and needs the Claude Code extension (`anthropic.claude-code`, from the editor's Extensions view) and a Claude subscription (Pro, Max, Team or Enterprise). It uses the `claude` CLI bundled in the Claude Code extension (`claude.exe` on Windows), so nothing else needs installing.
 
 ## How it works
 
 - Each account is a long-lived login token made once with `claude setup-token`.
 - Tokens are kept in the editor's SecretStorage (the OS credential store). Account emails are kept in the extension's global state.
 - Switching writes the chosen token as `CLAUDE_CODE_OAUTH_TOKEN` into the Claude Code setting `claudeCode.environmentVariables`, then offers to reload the window. The Claude Code CLI prefers that variable over the login saved in `~/.claude`.
-- VS Code's integrated terminals get the same `CLAUDE_CODE_OAUTH_TOKEN`, so `claude` typed in one uses the switched account too. A terminal opened after the switch has it at once; one already open shows that it needs a relaunch (VS Code's own warning on the terminal tab) and keeps the old account until relaunched. Terminals outside VS Code are not touched and keep using the `/login` account.
+- The editor's integrated terminals get the same `CLAUDE_CODE_OAUTH_TOKEN`, so `claude` typed in one uses the switched account too. A terminal opened after the switch has it at once; one already open shows that it needs a relaunch (the editor's own warning on the terminal tab) and keeps the old account until relaunched. Terminals outside the editor are not touched and keep using the `/login` account.
 - Each saved token is treated as expired 30 days after it was saved (a fixed period, not a setting). An expired account shows a warning, cannot be switched to, and is not read for usage; its token is kept, and nothing in your settings changes until you renew or remove it. The token itself stays valid on Anthropic's side until it really expires (about a year), so this is only the extension's own reminder to rotate it.
 - **Default login** removes the variable, so Claude Code goes back to the account signed in with `/login`.
 - When a token is added or renewed, the extension runs one tiny Haiku turn with it (the same as a usage read) before saving it. If the turn fails, it shows Claude Code's error and asks whether to save the token anyway. The usage that turn read is kept, so the new account is not read again for it.
 
-The setting `claudeCode.environmentVariables` is machine-scoped, so Settings Sync does not upload it. It does sit as plain text in your user `settings.json`, as the `/login` credentials do in `~/.claude/.credentials.json`. Do not commit that file if you keep your editor settings in a dotfiles repository. The token is also in the environment of every integrated terminal (where any program run in it can read it, as it could read `settings.json`); VS Code does not keep it in its own storage, the extension sets it again each time the window starts. The **Create a token now** terminal clears the variable on the command line it types, so `claude setup-token` runs with no token.
+The setting `claudeCode.environmentVariables` is machine-scoped, so Settings Sync does not upload it. It does sit as plain text in your user `settings.json`, as the `/login` credentials do in `~/.claude/.credentials.json`. Do not commit that file if you keep your editor settings in a dotfiles repository. The token is also in the environment of every integrated terminal (where any program run in it can read it, as it could read `settings.json`); the editor does not keep it in its own storage, the extension sets it again each time the window starts. The **Create a token now** terminal clears the variable on the command line it types, so `claude setup-token` runs with no token.
 
 ## Use
 
@@ -73,7 +81,8 @@ npm test            # unit tests (node:test)
 npm run coverage    # with coverage
 npx @vscode/vsce package                                        # builds tokenswap-for-claude-code-<version>.vsix
 code --install-extension tokenswap-for-claude-code-*.vsix  # try it locally
-npx @vscode/vsce publish                                        # needs `vsce login dmt2103` once
+npx @vscode/vsce publish                                        # Visual Studio Marketplace; needs `vsce login dmt2103` once
+gh release create v<version> tokenswap-for-claude-code-<version>.vsix  # the .vsix for Cursor and Antigravity
 ```
 
 The status bar logo is a one-colour glyph (U+E001) in `logo-icon.woff`, declared under `contributes.icons` as `tokenswap-logo`, because the status bar draws icons from fonts only. `make-logo.py` draws `icon.svg`, `icon.png` and `logo-icon.woff` from the same shapes, with thicker arrows in the glyph so it stays readable at 16 px. To change the logo, edit it and run it from this folder with a Python that has fontTools (`rsvg-convert` must be on PATH).

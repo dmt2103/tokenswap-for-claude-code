@@ -1,8 +1,8 @@
 {
   "name": "tokenswap-for-claude-code",
   "displayName": "TokenSwap for Claude Code",
-  "description": "Switch the Claude Code account in VS Code with one click, using long-lived tokens from claude setup-token, and see each account's plan usage.",
-  "version": "0.5.2",
+  "description": "Switch the Claude Code account in VS Code, Cursor or Antigravity with one click, using long-lived tokens from claude setup-token, and see each account's plan usage.",
+  "version": "0.5.3",
   "publisher": "dmt2103",
   "license": "MIT",
   "repository": {
@@ -24,7 +24,9 @@
     "claude",
     "claude code",
     "account",
-    "switch"
+    "switch",
+    "cursor",
+    "antigravity"
   ],
   "main": "./src/extension.js",
   "activationEvents": [
