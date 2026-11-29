@@ -18,7 +18,7 @@ It runs on macOS and Windows (x64 and ARM), and needs the [Claude Code extension
 - Tokens are kept in the editor's SecretStorage (the OS credential store). Account emails are kept in the extension's global state.
 - Switching writes the chosen token as `CLAUDE_CODE_OAUTH_TOKEN` into the Claude Code setting `claudeCode.environmentVariables`, then offers to reload the window. The Claude Code CLI prefers that variable over the login saved in `~/.claude`.
 - VS Code's integrated terminals get the same `CLAUDE_CODE_OAUTH_TOKEN`, so `claude` typed in one uses the switched account too. A terminal opened after the switch has it at once; one already open shows that it needs a relaunch (VS Code's own warning on the terminal tab) and keeps the old account until relaunched. Terminals outside VS Code are not touched and keep using the `/login` account.
-- Each saved token is treated as expired 30 days after it was saved (a fixed period, not a setting). An expired account shows a warning, cannot be switched to, and is not read for usage; its token is kept, and nothing in your settings changes until you renew or remove it. The token itself stays valid on Anthropic's side until it really expires (about a year), so this is only the extension's own reminder to rotate it. Accounts saved by an older version count their 30 days from the first start after the update.
+- Each saved token is treated as expired 30 days after it was saved (a fixed period, not a setting). An expired account shows a warning, cannot be switched to, and is not read for usage; its token is kept, and nothing in your settings changes until you renew or remove it. The token itself stays valid on Anthropic's side until it really expires (about a year), so this is only the extension's own reminder to rotate it.
 - **Default login** removes the variable, so Claude Code goes back to the account signed in with `/login`.
 - When a token is added or renewed, the extension runs one tiny Haiku turn with it (the same as a usage read) before saving it. If the turn fails, it shows Claude Code's error and asks whether to save the token anyway. The usage that turn read is kept, so the new account is not read again for it.
 
@@ -37,7 +37,7 @@ The setting `claudeCode.environmentVariables` is machine-scoped, so Settings Syn
 
 ### Names
 
-An account is named by its email; there are no other names. A `setup-token` token cannot tell its own email (it lacks the `user:profile` scope, and the CLI prints none), so **Add account** asks for it. The `/login` account's email is read from `claude auth status`, which makes no request, when the window opens and whenever it gets focus; until it is known, or with no login, it is called **Default login**. Names given with **Rename** in an older version are no longer shown.
+An account is named by its email. A `setup-token` token cannot tell its own email (it lacks the `user:profile` scope, and the CLI prints none), so **Add account** asks for it. The `/login` account's email is read from `claude auth status`, which makes no request, when the window opens and whenever it gets focus; until it is known, or with no login, it is called **Default login**.
 
 ### Usage on hover
 

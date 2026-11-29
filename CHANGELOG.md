@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.2 — 2026-11-29
+
+- The README describes this version only. No other changes.
+
 ## 0.5.1 — 2026-11-29
 
 - Adds this changelog. No other changes.
