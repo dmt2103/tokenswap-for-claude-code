@@ -10,6 +10,9 @@ const {
   fetchUsage,
   escapeMarkdown,
   formatWindow,
+  hourStart,
+  isUsageDue,
+  usageSummary,
   usageMarkdown,
 } = require('../src/usage');
 
@@ -214,4 +217,89 @@ test('usageMarkdown adds a Switch link to every account but the active one and t
   assert.equal(heads[1], '$(account) **There** · [Switch](command:x?b)');
   assert.equal(heads[2], '$(account) **NoLink**');
   assert.equal(heads[3].includes('[Switch]'), false);
+});
+
+test('usageMarkdown shows an expired account as Token expired, with a Renew link when it has one', () => {
+  const ok = { usage: WINDOWS.slice(0, 1) };
+  const red = (t) => `<span style="color:var(--vscode-charts-red);">${t}</span>`;
+  const md = usageMarkdown([
+    { label: 'Fresh', active: false, result: ok },
+    { label: 'Old', active: false, expired: true, result: ok, switchLink: 'command:x?o', renewLink: 'command:r?o' },
+    { label: 'Bare', active: false, expired: true, result: { error: 'boom' } },
+    { label: 'Mine', active: true, expired: true, result: undefined, switchLink: 'command:x?m', renewLink: 'command:r?m' },
+  ]);
+  assert.equal(
+    md,
+    [
+      `<span style="color:var(--vscode-charts-green);">$(check) **Mine**</span>\n- ${red('**Token expired**')} · [Renew](command:r?m)`,
+      '$(account) **Fresh**\n- Current session: **48%** · resets Nov 27 at 7:10pm',
+      `${red('$(account) **Old**')}\n- ${red('**Token expired**')} · [Renew](command:r?o)`,
+      `${red('$(account) **Bare**')}\n- ${red('**Token expired**')}`,
+    ].join('\n\n'),
+  );
+  assert.equal(md.includes('[Switch]'), false, 'an expired account has no Switch link');
+});
+
+test('usageMarkdown ranks an expired account with those at their limit', () => {
+  const full = { usage: [{ name: 'Current week', percent: 100 }] };
+  const ok = { usage: WINDOWS.slice(0, 1) };
+  const order = (rows) => usageMarkdown(rows).split('\n\n').map((b) => /\*\*(\w)\*\*/.exec(b)[1]);
+  assert.deepEqual(
+    order([
+      { label: 'A', active: false, expired: true, result: ok },
+      { label: 'B', active: false, result: full },
+      { label: 'C', active: false, result: ok },
+    ]),
+    ['C', 'A', 'B'],
+  );
+});
+
+test('hourStart is the local start of the clock hour', () => {
+  const at = (h, m = 0, sec = 0, ms = 0) => new Date(2026, 10, 29, h, m, sec, ms).getTime();
+  assert.equal(hourStart(at(10, 42, 13, 500)), at(10));
+  assert.equal(hourStart(at(10)), at(10));
+  assert.equal(hourStart(at(10, 59, 59, 999)), at(10));
+  assert.equal(hourStart(at(23, 59, 59)), at(23));
+});
+
+test('isUsageDue is true when forced, never read, read before this hour began, or failed', () => {
+  const at = (h, m = 0, sec = 0) => new Date(2026, 10, 29, h, m, sec).getTime();
+  const read = (readAt) => ({ usage: [], readAt });
+  assert.equal(isUsageDue(undefined, at(10, 30), false), true, 'never read');
+  assert.equal(isUsageDue(read(at(10, 30)), at(10, 30), true), true, 'forced');
+  assert.equal(isUsageDue(read(at(10)), at(10, 59, 59), false), false, 'read on the mark');
+  assert.equal(isUsageDue(read(at(10, 5)), at(10, 50), false), false, 'same hour');
+  assert.equal(isUsageDue(read(at(9, 59, 59)), at(10, 0, 1), false), true, 'read just before the mark');
+  assert.equal(isUsageDue(read(at(10, 50)), at(11, 0, 1), false), true, 'ten minutes old but from the last hour');
+  assert.equal(isUsageDue(read(at(7, 15)), at(10, 20), false), true, 'missed marks');
+  assert.equal(isUsageDue({ error: 'timed out', readAt: at(10, 5) }, at(10, 6), false), false, 'a failed read waits a little');
+  assert.equal(isUsageDue({ error: 'timed out', readAt: at(10, 5) }, at(10, 10), false), true, 'then is tried again');
+  assert.equal(isUsageDue({ error: 'timed out', readAt: at(10, 58) }, at(11, 0, 1), false), true, 'and at the next hour');
+});
+
+test('usageSummary sums up a cached result for the switch menu', () => {
+  assert.equal(usageSummary(undefined), 'not read');
+  assert.equal(usageSummary({ error: 'Invalid API key' }), 'could not read: Invalid API key');
+  assert.equal(usageSummary({ usage: WINDOWS }), '48% session · 51% week');
+  assert.equal(
+    usageSummary({ usage: [{ name: 'Current session', percent: 100, resets: '7:10pm' }, WINDOWS[1]] }),
+    'limit reached · resets 7:10pm',
+  );
+  assert.equal(usageSummary({ usage: [{ name: 'Current week', percent: 100 }] }), 'limit reached');
+});
+
+test('usageMarkdown says "not read" with a Refresh link for a row that is not being read', () => {
+  const md = usageMarkdown([
+    { label: 'Idle', active: false, result: undefined, refreshLink: 'command:refresh' },
+    { label: 'Busy', active: false, result: undefined },
+    { label: 'Read', active: false, result: { usage: WINDOWS.slice(0, 1) }, refreshLink: 'command:refresh' },
+  ]);
+  assert.equal(
+    md,
+    [
+      '$(account) **Idle**\n- not read · open the account menu or [Refresh](command:refresh)',
+      '$(account) **Busy**\n- reading…',
+      '$(account) **Read**\n- Current session: **48%** · resets Nov 27 at 7:10pm',
+    ].join('\n\n'),
+  );
 });

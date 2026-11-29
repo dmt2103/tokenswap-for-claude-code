@@ -48,7 +48,7 @@ async function writeToken(token) {
 }
 
 async function reloadAfterSwitch(accountName) {
-  const mode = vscode.workspace.getConfiguration('claudeAccounts').get('reloadAfterSwitch', 'always');
+  const mode = vscode.workspace.getConfiguration('claudeAccounts').get('reloadAfterSwitch', 'ask');
   if (mode === 'always') {
     await vscode.commands.executeCommand('workbench.action.reloadWindow');
     return;

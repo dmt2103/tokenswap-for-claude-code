@@ -2,7 +2,7 @@
   "name": "tokenswap-for-claude-code",
   "displayName": "TokenSwap for Claude Code",
   "description": "Switch the Claude Code account in VS Code with one click, using long-lived tokens from claude setup-token, and see each account's plan usage.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "dmt2103",
   "license": "MIT",
   "repository": {
@@ -35,27 +35,27 @@
       {
         "command": "claudeAccounts.switch",
         "title": "Switch Account",
-        "category": "Claude Accounts"
+        "category": "TokenSwap"
       },
       {
         "command": "claudeAccounts.add",
         "title": "Add Account",
-        "category": "Claude Accounts"
-      },
-      {
-        "command": "claudeAccounts.rename",
-        "title": "Rename Account",
-        "category": "Claude Accounts"
+        "category": "TokenSwap"
       },
       {
         "command": "claudeAccounts.remove",
         "title": "Remove Account",
-        "category": "Claude Accounts"
+        "category": "TokenSwap"
+      },
+      {
+        "command": "claudeAccounts.renew",
+        "title": "Renew Account Token",
+        "category": "TokenSwap"
       },
       {
         "command": "claudeAccounts.refreshUsage",
         "title": "Refresh Usage",
-        "category": "Claude Accounts"
+        "category": "TokenSwap"
       }
     ],
     "icons": {
@@ -68,7 +68,7 @@
       }
     },
     "configuration": {
-      "title": "Claude Accounts",
+      "title": "TokenSwap",
       "properties": {
         "claudeAccounts.reloadAfterSwitch": {
           "type": "string",
@@ -82,13 +82,13 @@
             "Ask before reloading.",
             "Never reload: new sessions use the new account, open ones keep the old one."
           ],
-          "default": "always",
+          "default": "ask",
           "description": "What to do after switching the Claude Code account."
         },
         "claudeAccounts.showUsage": {
           "type": "boolean",
           "default": true,
-          "description": "Show the plan usage of every account (saved ones and the /login account) when hovering over the status bar item. It is read through the Claude Code CLI when the window opens and then every 5 minutes while the window has focus: `claude -p /usage` for the /login account (no model request), and one tiny Haiku turn for each saved account, which uses a little of that account's quota."
+          "description": "Show the plan usage of every account (saved ones and the /login account) when hovering over the status bar item. The active account and the /login account are read when the window opens, then at the start of every hour while the window has focus, and when the window gets focus again after missing one (a read that failed is tried again then too, at least 5 minutes later); other saved accounts are read only when you open the account menu or click Refresh. It is read through the Claude Code CLI: `claude -p /usage` for the /login account (no model request), and one tiny Haiku turn for each saved account, which uses a little of that account's quota."
         }
       }
     }

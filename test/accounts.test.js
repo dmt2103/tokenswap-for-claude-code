@@ -6,11 +6,13 @@ const {
   displayName,
   normalizeToken,
   validateEmail,
-  validateLabel,
   validateToken,
   addAccount,
   removeAccount,
-  renameAccount,
+  renewAccount,
+  isExpired,
+  TOKEN_LIFETIME_DAYS,
+  TOKEN_LIFETIME_MS,
 } = require('../src/accounts');
 
 const GOOD_TOKEN = `sk-ant-oat01-${'a'.repeat(60)}`;
@@ -22,26 +24,9 @@ test('normalizeToken removes whitespace from a wrapped copy', () => {
   assert.equal(normalizeToken(undefined), '');
 });
 
-test('validateLabel accepts a new or empty name and rejects long or taken ones', () => {
-  assert.equal(validateLabel('Personal', [WORK]), undefined);
-  assert.equal(validateLabel('', [WORK]), undefined);
-  assert.equal(validateLabel('   ', [WORK]), undefined);
-  assert.equal(validateLabel(undefined, []), undefined);
-  assert.match(validateLabel('x'.repeat(41), []), /40 characters/);
-  assert.match(validateLabel(' work ', [WORK]), /already exists/);
-});
-
-test('validateLabel lets an account being renamed keep or recase its own name only', () => {
-  assert.equal(validateLabel('WORK', [WORK, PERSONAL], '1'), undefined);
-  assert.match(validateLabel('personal', [WORK, PERSONAL], '1'), /already exists/);
-});
-
-test('displayName shows "name (email)", else the email, else the name alone', () => {
-  assert.equal(displayName(WORK), 'Work (w@example.com)');
+test('displayName is the email, ignoring a name an older version saved', () => {
   assert.equal(displayName({ id: '1', email: 'me@example.com' }), 'me@example.com');
-  assert.equal(displayName({ id: 'default', label: 'Personal' }), 'Personal');
-  assert.equal(displayName({ id: 'default' }), '');
-  assert.equal(displayName({ id: '1', email: 'me@example.com', label: 'ME@example.com' }), 'me@example.com');
+  assert.equal(displayName(WORK), 'w@example.com');
 });
 
 test('validateEmail accepts a new address and rejects empty, malformed or saved ones', () => {
@@ -75,18 +60,20 @@ test('addAccount and removeAccount return new lists', () => {
   assert.deepEqual(removeAccount(added, 'missing'), added);
 });
 
-test('renameAccount changes only the matching account and returns a new list', () => {
-  const before = [WORK, PERSONAL];
-  const after = renameAccount(before, '1', 'Office');
-  assert.deepEqual(after, [{ ...WORK, label: 'Office' }, PERSONAL]);
-  assert.equal(before[0].label, 'Work', 'input is not mutated');
-  assert.deepEqual(renameAccount(before, 'missing', 'X'), before);
+test('isExpired is true from exactly 30 days after addedAt, and never without addedAt', () => {
+  const addedAt = 1_000_000;
+  assert.equal(TOKEN_LIFETIME_DAYS, 30);
+  assert.equal(TOKEN_LIFETIME_MS, 30 * 24 * 60 * 60 * 1000);
+  assert.equal(isExpired({ ...WORK, addedAt }, addedAt + TOKEN_LIFETIME_MS - 1), false);
+  assert.equal(isExpired({ ...WORK, addedAt }, addedAt + TOKEN_LIFETIME_MS), true);
+  assert.equal(isExpired({ ...WORK, addedAt }, addedAt + TOKEN_LIFETIME_MS + 1), true);
+  assert.equal(isExpired(WORK, Number.MAX_SAFE_INTEGER), false);
 });
 
-test('renameAccount with an empty name drops the name and keeps the email', () => {
-  const before = [{ id: '1', email: 'w@example.com', label: 'Work' }];
-  assert.deepEqual(renameAccount(before, '1', ''), [{ id: '1', email: 'w@example.com' }]);
-  assert.deepEqual(renameAccount([{ id: '1', email: 'w@example.com' }], '1', 'Office'), [
-    { id: '1', email: 'w@example.com', label: 'Office' },
-  ]);
+test('renewAccount sets addedAt on the matching account only and returns a new list', () => {
+  const before = [{ ...WORK, addedAt: 1 }, { ...PERSONAL, addedAt: 2 }];
+  const after = renewAccount(before, '1', 99);
+  assert.deepEqual(after, [{ ...WORK, addedAt: 99 }, { ...PERSONAL, addedAt: 2 }]);
+  assert.equal(before[0].addedAt, 1, 'input is not mutated');
+  assert.deepEqual(renewAccount(before, 'missing', 99), before);
 });

@@ -16,7 +16,6 @@
 
 const USAGE_LINE = /^\s*(.+?):\s*(\d+(?:\.\d+)?)%\s+used(?:\s*·\s*resets\s+(.+?))?\s*$/;
 const MAX_MESSAGE_LENGTH = 200;
-
 // Returns [{ name, percent, resets }] in output order, empty when none match.
 // Only the windows a setup-token account can also show are kept, under the
 // same names, so every account in the tooltip has the same rows: a window for
@@ -144,6 +143,45 @@ function limitWindow(windows) {
   return windows.filter((w) => w.percent >= 100).pop();
 }
 
+// Local start of the clock hour that ms falls in, e.g. 10:00:00.000 for 10:42.
+// Counted back from ms rather than set on a Date, so it is never ambiguous
+// when the clocks go back.
+function hourStart(ms) {
+  const d = new Date(ms);
+  return ms - ((d.getMinutes() * 60 + d.getSeconds()) * 1000 + d.getMilliseconds());
+}
+
+// Whether a token's usage should be read now, from its cached result
+// ({ usage | error, readAt }, undefined if never read): when forced, never
+// read, last read before this clock hour began, or when the last read failed
+// at least FAILED_RETRY_MS ago (it may have been a passing timeout or a moment
+// offline; waiting a little keeps a lasting failure, such as no /login, from
+// starting the CLI on every focus). The active and /login accounts are read
+// each hour; the switch menu uses the same rule, so opening it twice in one
+// hour reads nothing more.
+const FAILED_RETRY_MS = 5 * 60 * 1000;
+
+function isUsageDue(result, now, force) {
+  if (force || !result) return true;
+  if (result.error !== undefined && now - result.readAt >= FAILED_RETRY_MS) return true;
+  return result.readAt < hourStart(now);
+}
+
+// "Current session" -> "session", for the short summary of a menu item.
+function shortName(name) {
+  return name.replace(/^Current\s+/i, '');
+}
+
+// One line for an account in the switch menu, from its cached result
+// ({ usage } or { error }, undefined when not read), e.g. "48% session · 51% week".
+function usageSummary(result) {
+  if (!result) return 'not read';
+  if (result.error) return `could not read: ${result.error}`;
+  const limit = limitWindow(result.usage);
+  if (limit) return `limit reached${limit.resets ? ` · resets ${limit.resets}` : ''}`;
+  return result.usage.map((w) => `${w.percent}% ${shortName(w.name)}`).join(' · ');
+}
+
 // Theme chart colours, which VS Code lets a hover use (as color:var(--vscode-…)
 // on a span) and which suit light and dark themes alike. The text inside is
 // still Markdown, already escaped.
@@ -162,20 +200,27 @@ function formatLimit({ resets }) {
 // limit, named in red; each group keeps its order. Needs a MarkdownString with
 // supportHtml for the colours. A row with a switchLink (a command: URI) gets a
 // Switch link after its name, unless it is the active account or at its limit
-// (switching to it would get nothing done).
+// (switching to it would get nothing done). A row with no result and a
+// refreshLink is not being read: it says "not read" and links to Refresh. A row with expired: true (its saved
+// token is past 30 days) shows only "Token expired", in red, with a Renew link
+// when it has a renewLink; it ranks with the accounts at their limit and has no
+// Switch link.
 function usageMarkdown(rows) {
   const limitOf = ({ result }) => (result?.usage ? limitWindow(result.usage) : undefined);
-  const rank = (r) => (r.active ? 0 : limitOf(r) ? 2 : 1);
+  const rank = (r) => (r.active ? 0 : limitOf(r) || r.expired ? 2 : 1);
   const ordered = [0, 1, 2].flatMap((n) => rows.filter((r) => rank(r) === n));
   const blocks = [];
   for (const row of ordered) {
-    const { label, active, result, switchLink } = row;
-    const limit = limitOf(row);
+    const { label, active, result, switchLink, expired, renewLink } = row;
+    const limit = expired ? undefined : limitOf(row);
     const name = `${active ? '$(check) ' : '$(account) '}**${escapeMarkdown(label)}**`;
-    const color = active ? 'green' : limit ? 'red' : undefined;
-    const link = !active && !limit && switchLink ? ` · [Switch](${switchLink})` : '';
+    const color = active ? 'green' : limit || expired ? 'red' : undefined;
+    const link = !active && !limit && !expired && switchLink ? ` · [Switch](${switchLink})` : '';
     const lines = [`${color ? colored(name, color) : name}${link}`];
-    if (!result) lines.push('- reading…');
+    if (expired) lines.push(`- ${colored('**Token expired**', 'red')}${renewLink ? ` · [Renew](${renewLink})` : ''}`);
+    else if (!result && row.refreshLink) {
+      lines.push(`- not read · open the account menu or [Refresh](${row.refreshLink})`);
+    } else if (!result) lines.push('- reading…');
     else if (result.error) lines.push(`- ${escapeMarkdown(result.error)}`);
     else if (limit) lines.push(`- ${formatLimit(limit)}`);
     else for (const w of result.usage) lines.push(`- ${formatWindow(w)}`);
@@ -184,4 +229,16 @@ function usageMarkdown(rows) {
   return blocks.join('\n\n');
 }
 
-module.exports = { parseUsageText, parseRateLimitEvent, formatResetTime, firstMessage, fetchUsage, escapeMarkdown, formatWindow, usageMarkdown };
+module.exports = {
+  parseUsageText,
+  parseRateLimitEvent,
+  formatResetTime,
+  firstMessage,
+  fetchUsage,
+  escapeMarkdown,
+  formatWindow,
+  hourStart,
+  isUsageDue,
+  usageSummary,
+  usageMarkdown,
+};

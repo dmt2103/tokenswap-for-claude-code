@@ -1,21 +1,24 @@
 'use strict';
 
 // Pure helpers for the saved account list and the values typed into it.
-// An account is { id, email, label? }: the email it signs in with, and a name
-// of the user's own if they gave one. Its token lives in SecretStorage, never here.
+// An account is { id, email, addedAt? }: the email it signs in with, which names
+// it, and when its token was saved (ms since the epoch). Its token lives in
+// SecretStorage, never here. An older version let accounts carry a name of their
+// own (label); one still saved is kept but never shown.
 
-const MAX_LABEL_LENGTH = 40;
 const MAX_EMAIL_LENGTH = 254;
 const MIN_TOKEN_LENGTH = 40;
 const LOGIN_TOKEN_PREFIX = 'sk-ant-oat';
 const API_KEY_PREFIX = 'sk-ant-api';
+// The extension treats a saved token as expired this long after it was saved,
+// though the token itself stays valid on the server (about a year) until then.
+const TOKEN_LIFETIME_DAYS = 30;
+const TOKEN_LIFETIME_MS = TOKEN_LIFETIME_DAYS * 24 * 60 * 60 * 1000;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-// "Work (me@example.com)" with a name of its own, else the email, else the name
-// alone: the /login account's email may be unknown.
-function displayName({ label, email }) {
-  if (label && email && label.toLowerCase() !== email.toLowerCase()) return `${label} (${email})`;
-  return email || label || '';
+// A saved account is named by its email alone, whatever label an older version left.
+function displayName({ email }) {
+  return email;
 }
 
 // A token has no whitespace, so any found is from copying a wrapped terminal line.
@@ -29,17 +32,6 @@ function validateEmail(raw, accounts) {
   if (email.length > MAX_EMAIL_LENGTH || !EMAIL.test(email)) return `"${email}" is not an email address.`;
   const taken = accounts.find((a) => a.email?.toLowerCase() === email.toLowerCase());
   if (taken) return `${email} is already in the account list.`;
-  return undefined;
-}
-
-// `ownId` is the account being renamed, so it may keep its own name or change its case.
-// An empty name is allowed: it clears the name, so only the email shows.
-function validateLabel(raw, accounts, ownId) {
-  const label = String(raw ?? '').trim();
-  if (label === '') return undefined;
-  if (label.length > MAX_LABEL_LENGTH) return `Keep the name to ${MAX_LABEL_LENGTH} characters or fewer.`;
-  const taken = accounts.some((a) => a.id !== ownId && a.label?.toLowerCase() === label.toLowerCase());
-  if (taken) return `An account named "${label}" already exists.`;
   return undefined;
 }
 
@@ -63,22 +55,25 @@ function removeAccount(accounts, id) {
   return accounts.filter((a) => a.id !== id);
 }
 
-// An empty label removes the account's own name, leaving the email.
-function renameAccount(accounts, id, label) {
-  return accounts.map((a) => {
-    if (a.id !== id) return a;
-    const { label: _old, ...rest } = a;
-    return label ? { ...rest, label } : rest;
-  });
+// An account saved by an older version has no addedAt and is not expired.
+function isExpired(account, now) {
+  return typeof account?.addedAt === 'number' && now - account.addedAt >= TOKEN_LIFETIME_MS;
+}
+
+// A new token for the account starts its days again.
+function renewAccount(accounts, id, addedAt) {
+  return accounts.map((a) => (a.id === id ? { ...a, addedAt } : a));
 }
 
 module.exports = {
+  TOKEN_LIFETIME_DAYS,
+  TOKEN_LIFETIME_MS,
+  isExpired,
+  renewAccount,
   displayName,
   normalizeToken,
   validateEmail,
-  validateLabel,
   validateToken,
   addAccount,
   removeAccount,
-  renameAccount,
 };

@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { AccountStore, DEFAULT_ID, DEFAULT_LABEL } = require('../src/store');
+const { AccountStore, DEFAULT_LABEL } = require('../src/store');
 
 // In-memory stand-ins for vscode's Memento and SecretStorage.
 function fakeGlobalState(initial = {}) {
@@ -34,9 +34,9 @@ test('add saves the email in globalState and the token only in secrets', async (
   const secrets = fakeSecrets();
   const store = new AccountStore(state, secrets);
 
-  const account = await store.add('w@example.com', 'tok-work');
+  const account = await store.add('w@example.com', 'tok-work', 1000);
 
-  assert.deepEqual(store.list(), [{ id: account.id, email: 'w@example.com' }]);
+  assert.deepEqual(store.list(), [{ id: account.id, email: 'w@example.com', addedAt: 1000 }]);
   assert.equal(await store.token(account.id), 'tok-work');
   assert.ok(!JSON.stringify(store.list()).includes('tok-work'), 'token is not in globalState');
 });
@@ -62,51 +62,24 @@ test('remove deletes both the name and the token', async () => {
   assert.equal(secrets.data.size, 0);
 });
 
-test('rename sets and clears the name and keeps the id, email and token', async () => {
-  const store = new AccountStore(fakeGlobalState(), fakeSecrets());
+test('the /login account is named by its email, else Default login, and named() lists its email', async () => {
+  const store = new AccountStore(fakeGlobalState({ 'claudeAccounts.defaultLabel': 'Personal' }), fakeSecrets());
   const work = await store.add('w@example.com', 'tok-work');
+  assert.equal(store.defaultLabel(), DEFAULT_LABEL, 'a name an older version saved is ignored');
 
-  await store.rename(work.id, 'Office');
-  assert.deepEqual(store.list(), [{ id: work.id, email: 'w@example.com', label: 'Office' }]);
-
-  await store.rename(work.id, '');
-  assert.deepEqual(store.list(), [{ id: work.id, email: 'w@example.com' }]);
-  assert.equal(await store.token(work.id), 'tok-work');
-});
-
-test('the default login has a name that can be renamed and is listed by named()', async () => {
-  const store = new AccountStore(fakeGlobalState(), fakeSecrets());
-  const work = await store.add('w@example.com', 'tok-work');
-  assert.equal(store.defaultLabel(), DEFAULT_LABEL);
-
-  await store.rename(DEFAULT_ID, 'Personal');
-
-  assert.equal(store.defaultLabel(), 'Personal');
-  assert.deepEqual(store.list(), [work], 'saved accounts are untouched');
-  assert.deepEqual(store.named(), [work, { id: DEFAULT_ID, label: 'Personal' }]);
-});
-
-test('the default login is named by its email, with a name of its own in front', async () => {
-  const store = new AccountStore(fakeGlobalState(), fakeSecrets());
   store.setLoginEmail('me@example.com');
   assert.equal(store.defaultLabel(), 'me@example.com');
-
-  await store.rename(DEFAULT_ID, 'Personal');
-  assert.equal(store.defaultLabel(), 'Personal (me@example.com)');
-  assert.deepEqual(store.defaultAccount(), { id: DEFAULT_ID, email: 'me@example.com', label: 'Personal' });
-
-  await store.rename(DEFAULT_ID, '');
-  assert.equal(store.defaultLabel(), 'me@example.com');
+  assert.deepEqual(store.named().map((a) => a.email), ['w@example.com', 'me@example.com']);
 
   store.setLoginEmail(undefined);
   assert.equal(store.defaultLabel(), DEFAULT_LABEL);
+  assert.deepEqual(store.list(), [work], 'saved accounts are untouched');
 });
 
-test('defaultLabel falls back when the saved name is blank or corrupted', () => {
-  for (const saved of ['', '   ', 42]) {
-    const store = new AccountStore(fakeGlobalState({ 'claudeAccounts.defaultLabel': saved }), fakeSecrets());
-    assert.equal(store.defaultLabel(), DEFAULT_LABEL);
-  }
+test('an account an older version saved with a name of its own is still listed', () => {
+  const old = { id: 'o', email: 'o@example.com', label: 'Office', addedAt: 1 };
+  const store = new AccountStore(fakeGlobalState({ 'claudeAccounts.accounts': [old] }), fakeSecrets());
+  assert.deepEqual(store.list(), [old]);
 });
 
 test('list ignores corrupted saved data', () => {
@@ -119,7 +92,8 @@ test('list ignores corrupted saved data', () => {
         { id: 1 },
         { id: 'b' },
         { id: 'd', label: 'D', email: 5 },
-        { id: 'e', email: 'e@example.com', label: 7 },
+        { id: 'f', email: 'f@example.com', addedAt: 'yesterday' },
+        { id: 'g', email: 'g@example.com', addedAt: NaN },
         { id: 'a', label: 'A' },
         { id: 'c', email: 'c@example.com' },
       ],
@@ -127,4 +101,37 @@ test('list ignores corrupted saved data', () => {
     fakeSecrets(),
   );
   assert.deepEqual(mixed.list(), [{ id: 'c', email: 'c@example.com' }], 'an account needs an email');
+});
+
+test('stampUndated gives only accounts without addedAt the time, and writes only on a change', async () => {
+  const old = { id: 'old', email: 'o@example.com', label: 'Old' };
+  const kept = { id: 'kept', email: 'k@example.com', addedAt: 5 };
+  const writes = [];
+  const state = fakeGlobalState({ 'claudeAccounts.accounts': [old, kept] });
+  const update = state.update;
+  state.update = async (key, value) => {
+    writes.push(key);
+    await update(key, value);
+  };
+  const store = new AccountStore(state, fakeSecrets());
+
+  await store.stampUndated(777);
+  assert.deepEqual(store.list(), [{ ...old, addedAt: 777 }, kept]);
+  assert.equal(writes.length, 1);
+
+  await store.stampUndated(999);
+  assert.deepEqual(store.list(), [{ ...old, addedAt: 777 }, kept], 'a stamped account keeps its time');
+  assert.equal(writes.length, 1, 'nothing changed, nothing written');
+});
+
+test('renew stores the new token and the new time and keeps the other fields', async () => {
+  const store = new AccountStore(fakeGlobalState(), fakeSecrets());
+  const work = await store.add('w@example.com', 'tok-old', 1000);
+  const other = await store.add('p@example.com', 'tok-other', 1000);
+
+  await store.renew(work.id, 'tok-new', 5000);
+
+  assert.deepEqual(store.list(), [{ id: work.id, email: 'w@example.com', addedAt: 5000 }, other]);
+  assert.equal(await store.token(work.id), 'tok-new');
+  assert.equal(await store.token(other.id), 'tok-other');
 });
