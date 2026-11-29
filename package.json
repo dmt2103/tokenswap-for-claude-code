@@ -1,0 +1,102 @@
+{
+  "name": "tokenswap-for-claude-code",
+  "displayName": "TokenSwap for Claude Code",
+  "description": "Switch the Claude Code account in VS Code with one click, using long-lived tokens from claude setup-token, and see each account's plan usage.",
+  "version": "0.4.0",
+  "publisher": "dmt2103",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dmt2103/tokenswap-for-claude-code.git"
+  },
+  "bugs": {
+    "url": "https://github.com/dmt2103/tokenswap-for-claude-code/issues"
+  },
+  "homepage": "https://github.com/dmt2103/tokenswap-for-claude-code#readme",
+  "icon": "icon.png",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "claude",
+    "claude code",
+    "account",
+    "switch"
+  ],
+  "main": "./src/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "claudeAccounts.switch",
+        "title": "Switch Account",
+        "category": "Claude Accounts"
+      },
+      {
+        "command": "claudeAccounts.add",
+        "title": "Add Account",
+        "category": "Claude Accounts"
+      },
+      {
+        "command": "claudeAccounts.rename",
+        "title": "Rename Account",
+        "category": "Claude Accounts"
+      },
+      {
+        "command": "claudeAccounts.remove",
+        "title": "Remove Account",
+        "category": "Claude Accounts"
+      },
+      {
+        "command": "claudeAccounts.refreshUsage",
+        "title": "Refresh Usage",
+        "category": "Claude Accounts"
+      }
+    ],
+    "icons": {
+      "tokenswap-logo": {
+        "description": "The TokenSwap for Claude Code logo",
+        "default": {
+          "fontPath": "./logo-icon.woff",
+          "fontCharacter": "\\E001"
+        }
+      }
+    },
+    "configuration": {
+      "title": "Claude Accounts",
+      "properties": {
+        "claudeAccounts.reloadAfterSwitch": {
+          "type": "string",
+          "enum": [
+            "always",
+            "ask",
+            "never"
+          ],
+          "enumDescriptions": [
+            "Reload the window right after a switch, so every Claude Code session uses the new account.",
+            "Ask before reloading.",
+            "Never reload: new sessions use the new account, open ones keep the old one."
+          ],
+          "default": "always",
+          "description": "What to do after switching the Claude Code account."
+        },
+        "claudeAccounts.showUsage": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the plan usage of every account (saved ones and the /login account) when hovering over the status bar item. It is read through the Claude Code CLI when the window opens and then every 5 minutes while the window has focus: `claude -p /usage` for the /login account (no model request), and one tiny Haiku turn for each saved account, which uses a little of that account's quota."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "coverage": "node --test --experimental-test-coverage test/*.test.js",
+    "package": "vsce package",
+    "publish": "vsce publish"
+  }
+}

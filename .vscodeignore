@@ -1,0 +1,6 @@
+test/**
+coverage/**
+*.vsix
+.gitignore
+icon.svg
+make-logo.py
