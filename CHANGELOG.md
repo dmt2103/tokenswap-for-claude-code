@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.0 — 2026-11-30
+
+### Added
+
+- **Wake times.** `claudeAccounts.wakeTimes` lists times of day (`["06:30", "11:35"]`) at which every account (saved ones, an unsaved token in the setting, and the `/login` account) gets one tiny Haiku turn, so each account's 5-hour session window starts then.
+  - It is sent once per time however many windows are open.
+  - A time missed while the editor was closed or the machine asleep is sent within the hour after it.
+  - An account whose turn failed for a passing reason (offline, a timeout, a server error) is tried again every 2 minutes during that hour.
+  - While a wake time is less than 5 hours away, the hourly read of an active token waits, so that it does not start the window early. The tooltip says so.
+  - Set them with **Wake times…** in the account menu, **TokenSwap: Set Wake Times**, or **Change** in the tooltip: a list of every quarter hour, `00:00` to `23:45`, to tick.
+  - The tooltip lists the times.
+
+### Changed
+
+- Days and times read the same everywhere: `today at 19:10`, `tomorrow at 06:15`, or `Wednesday (Dec 2) at 20:00` for other days, 24-hour. This covers reset times (the `/login` account's too, which `/usage` writes as `Dec 2 at 8pm`), when the active account was read, and token expiry in **Renew token…** (`expires Tuesday (Dec 29)`). `today` and `tomorrow` are worked out when shown, so they stay right past midnight.
+- A usage read of a saved account costs about 870 input tokens instead of 3,900: the Haiku turn replaces Claude Code's system prompt with one line and loads no skills or commands.
+
 ## 0.5.3 — 2026-11-29
 
 - Cursor and Antigravity: install the `.vsix` from the GitHub releases page with **Extensions: Install from VSIX…**. The README explains how.

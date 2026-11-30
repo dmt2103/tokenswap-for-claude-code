@@ -5,9 +5,9 @@ const assert = require('node:assert/strict');
 const {
   parseUsageText,
   parseRateLimitEvent,
-  formatResetTime,
   firstMessage,
   fetchUsage,
+  fetchTurnUsage,
   escapeMarkdown,
   formatWindow,
   hourStart,
@@ -28,18 +28,21 @@ Last 24h · 2321 requests · 22 sessions
   91%  Start fresh when you switch tasks · run /clear
 `;
 
+// When OUTPUT was read: /usage writes no year, so its dates are taken as the nearest ones.
+const NOW = new Date(2026, 10, 26, 9, 0).getTime();
+
 const WINDOWS = [
-  { name: 'Current session', percent: 48, resets: 'Nov 27 at 7:10pm' },
-  { name: 'Current week', percent: 51, resets: 'Dec 2 at 8pm' },
+  { name: 'Current session', percent: 48, resetsAt: new Date(2026, 10, 27, 19, 10).getTime() },
+  { name: 'Current week', percent: 51, resetsAt: new Date(2026, 11, 2, 20, 0).getTime() },
 ];
 
 test('parseUsageText keeps the rows a token account also has, under its names, and drops the time zone', () => {
-  assert.deepEqual(parseUsageText(OUTPUT), WINDOWS);
+  assert.deepEqual(parseUsageText(OUTPUT, NOW), WINDOWS);
 });
 
 test('parseUsageText handles a window without a reset time, CRLF, and no matches', () => {
   assert.deepEqual(parseUsageText('Current session: 12.5% used\r\n'), [
-    { name: 'Current session', percent: 12.5, resets: undefined },
+    { name: 'Current session', percent: 12.5, resetsAt: undefined },
   ]);
   assert.deepEqual(parseUsageText('Estimated cost: $0.0000'), []);
   assert.deepEqual(parseUsageText(undefined), []);
@@ -63,12 +66,11 @@ const EVENT = JSON.stringify({
   },
 });
 const STREAM = `{"type":"system","subtype":"init"}\nnot json\n${EVENT}\n{"type":"result","is_error":false,"result":"ok"}\n`;
-const atIso = (ms) => new Date(ms).toISOString();
 
 test('parseRateLimitEvent reads the windows of the rate_limit_event line', () => {
-  assert.deepEqual(parseRateLimitEvent(STREAM, atIso), [
-    { name: 'Current session', percent: 48, resets: '2026-11-27T12:10:00.000Z' },
-    { name: 'Current week', percent: 50, resets: '2026-12-02T13:00:00.000Z' },
+  assert.deepEqual(parseRateLimitEvent(STREAM), [
+    { name: 'Current session', percent: 48, resetsAt: 1795781400000 },
+    { name: 'Current week', percent: 50, resetsAt: 1796216400000 },
   ]);
   assert.deepEqual(parseRateLimitEvent('{"type":"result"}\n'), []);
   assert.deepEqual(parseRateLimitEvent(undefined), []);
@@ -80,7 +82,7 @@ test('fetchUsage reads /usage for the /login account and the Haiku turn for a to
     asked.push(token);
     return { stdout: token ? STREAM : OUTPUT, stderr: '', failed: false };
   };
-  assert.deepEqual(await fetchUsage(undefined, run), WINDOWS);
+  assert.deepEqual(await fetchUsage(undefined, run, NOW), WINDOWS);
   const viaToken = await fetchUsage('sk-ant-oat01-x', run);
   assert.deepEqual(viaToken.map((w) => [w.name, w.percent]), [['Current session', 48], ['Current week', 50]]);
   assert.deepEqual(asked, [undefined, 'sk-ant-oat01-x']);
@@ -97,6 +99,39 @@ test('fetchUsage explains output without usage', async () => {
   await assert.rejects(fetchUsage('t', reply('{"type":"result","is_error":false}\n')), /reported no usage/);
 });
 
+test('fetchTurnUsage reads the Haiku turn for a token and for the /login account', async () => {
+  const asked = [];
+  const runTurn = async (token) => {
+    asked.push(token);
+    return { stdout: STREAM, stderr: '', failed: false };
+  };
+  const login = await fetchTurnUsage(undefined, runTurn);
+  assert.deepEqual(login.map((w) => [w.name, w.percent]), [['Current session', 48], ['Current week', 50]]);
+  await fetchTurnUsage('sk-ant-oat01-x', runTurn);
+  assert.deepEqual(asked, [undefined, 'sk-ant-oat01-x']);
+});
+
+test('fetchTurnUsage says which failures are worth trying again', async () => {
+  const reply = (stdout, stderr = '') => async () => ({ stdout, stderr, failed: stdout === '' });
+  const transient = async (run) => {
+    try {
+      await fetchTurnUsage('t', run);
+    } catch (err) {
+      return err.transient;
+    }
+    return 'no error';
+  };
+  const refused = '{"type":"result","is_error":true,"api_error_status":401,"result":"Failed to authenticate. API Error: 401"}\n';
+  const overloaded = '{"type":"result","is_error":true,"api_error_status":529,"result":"Overloaded"}\n';
+  const notLoggedIn = '{"type":"result","is_error":true,"result":"Not logged in · Please run /login"}\n';
+  assert.equal(await transient(reply('', 'the Claude Code CLI timed out')), true);
+  assert.equal(await transient(reply(overloaded)), true);
+  assert.equal(await transient(reply(refused)), false);
+  assert.equal(await transient(reply(notLoggedIn)), false);
+  assert.equal(await transient(reply('{"type":"result","is_error":false,"result":"ok"}\n')), false);
+  await assert.rejects(fetchTurnUsage('t', reply(refused)), /^Error: Failed to authenticate\. API Error: 401$/);
+});
+
 test('escapeMarkdown keeps names from breaking the list or drawing icons', () => {
   assert.equal(escapeMarkdown('A|B *x*'), 'A\\|B \\*x\\*');
   assert.equal(escapeMarkdown('one\r\ntwo'), 'one two');
@@ -104,7 +139,7 @@ test('escapeMarkdown keeps names from breaking the list or drawing icons', () =>
 });
 
 test('formatWindow bolds the percent and escapes the text around it', () => {
-  assert.equal(formatWindow(WINDOWS[0]), 'Current session: **48%** · resets Nov 27 at 7:10pm');
+  assert.equal(formatWindow(WINDOWS[0], NOW), 'Current session: **48%** · resets tomorrow at 19:10');
   assert.equal(formatWindow({ name: 'Week (all)', percent: 5 }), 'Week \\(all\\): **5%**');
 });
 
@@ -113,32 +148,32 @@ test('usageMarkdown shows read, pending and failed accounts and marks the active
     { label: 'Work', active: true, result: { usage: WINDOWS.slice(0, 1) } },
     { label: 'Personal', active: false, result: undefined },
     { label: 'Old', active: false, result: { error: 'token expired.' } },
-  ]);
+  ], NOW);
   assert.equal(
     md,
     [
-      '<span style="color:var(--vscode-charts-green);">$(check) **Work**</span>\n- Current session: **48%** · resets Nov 27 at 7:10pm',
+      '<span style="color:var(--vscode-charts-green);">$(check) **Work**</span>\n- Current session: **48%** · resets tomorrow at 19:10',
       '$(account) **Personal**\n- reading…',
       '$(account) **Old**\n- token expired\\.',
     ].join('\n\n'),
   );
 });
 
-test('formatResetTime writes local time the way /usage does', () => {
-  assert.equal(formatResetTime(new Date(2026, 10, 27, 19, 10).getTime()), 'Nov 27 at 7:10pm');
-  assert.equal(formatResetTime(new Date(2026, 11, 2, 20, 0).getTime()), 'Dec 2 at 8pm');
-  assert.equal(formatResetTime(new Date(2026, 11, 3, 0, 5).getTime()), 'Dec 3 at 12:05am');
-  assert.equal(formatResetTime(new Date(2026, 11, 3, 12, 0).getTime()), 'Dec 3 at 12pm');
-});
-
 test('both ways of reading usage give the same rows for the same numbers', () => {
   const ms = (s) => s * 1000;
   const viaEvent = parseRateLimitEvent(STREAM);
-  const asUsage = `Current session: 48% used · resets ${formatResetTime(ms(1795781400))} (Asia/Saigon)
-Current week (all models): 50% used · resets ${formatResetTime(ms(1796216400))} (Asia/Saigon)
+  // As /usage writes a time, e.g. "Nov 27 at 7:10pm".
+  const plain = (t) => {
+    const d = new Date(t);
+    const month = d.toLocaleString('en-US', { month: 'short' });
+    const minute = d.getMinutes() ? `:${String(d.getMinutes()).padStart(2, '0')}` : '';
+    return `${month} ${d.getDate()} at ${d.getHours() % 12 || 12}${minute}${d.getHours() < 12 ? 'am' : 'pm'}`;
+  };
+  const asUsage = `Current session: 48% used · resets ${plain(ms(1795781400))} (Asia/Saigon)
+Current week (all models): 50% used · resets ${plain(ms(1796216400))} (Asia/Saigon)
 Current week (Fable): 0% used · resets Dec 2 at 8pm (Asia/Saigon)
 `;
-  assert.deepEqual(parseUsageText(asUsage), viaEvent);
+  assert.deepEqual(parseUsageText(asUsage, ms(1795781400)), viaEvent);
 });
 
 test('usageMarkdown shows only the limit and its reset for an account at its limit', () => {
@@ -148,7 +183,7 @@ test('usageMarkdown shows only the limit and its reset for an account at its lim
     { label: 'Session', active: false, result: { usage: [session, { ...WINDOWS[1], percent: 60 }] } },
     { label: 'Both', active: false, result: { usage: [session, week] } },
     { label: 'No reset', active: false, result: { usage: [{ name: 'Current week', percent: 100 }] } },
-  ]);
+  ], NOW);
   assert.equal(
     md,
     [
@@ -161,13 +196,13 @@ test('usageMarkdown shows only the limit and its reset for an account at its lim
 
 test('a full week for one model alone is not a limit', () => {
   const usage = parseUsageText('Current session: 48% used\nCurrent week (Fable): 100% used · resets Dec 2 at 8pm\n');
-  assert.equal(usageMarkdown([{ label: 'A', active: false, result: { usage } }]), '$(account) **A**\n- Current session: **48%**');
+  assert.equal(usageMarkdown([{ label: 'A', active: false, result: { usage } }], NOW), '$(account) **A**\n- Current session: **48%**');
 });
 
 test('usageMarkdown puts the active account first and accounts at their limit last', () => {
   const full = { usage: [{ name: 'Current week', percent: 100, resets: 'Dec 2 at 8pm' }] };
   const ok = { usage: WINDOWS.slice(0, 1) };
-  const order = (rows) => usageMarkdown(rows).split('\n\n').map((b) => /\*\*(\w)\*\*/.exec(b)[1]);
+  const order = (rows) => usageMarkdown(rows, NOW).split('\n\n').map((b) => /\*\*(\w)\*\*/.exec(b)[1]);
   assert.deepEqual(
     order([
       { label: 'A', active: false, result: full },
@@ -193,12 +228,12 @@ test('usageMarkdown colours the active account green and accounts at their limit
   const md = usageMarkdown([
     { label: 'Active full', active: true, result: full },
     { label: 'Plain', active: false, result: { usage: WINDOWS.slice(0, 1) } },
-  ]);
+  ], NOW);
   assert.equal(
     md,
     [
       '<span style="color:var(--vscode-charts-green);">$(check) **Active full**</span>\n- <span style="color:var(--vscode-charts-red);">**Limit reached** · resets Dec 2 at 8pm</span>',
-      '$(account) **Plain**\n- Current session: **48%** · resets Nov 27 at 7:10pm',
+      '$(account) **Plain**\n- Current session: **48%** · resets tomorrow at 19:10',
     ].join('\n\n'),
   );
 });
@@ -211,7 +246,7 @@ test('usageMarkdown adds a Switch link to every account but the active one and t
     { label: 'There', active: false, result: ok, switchLink: 'command:x?b' },
     { label: 'Full', active: false, result: full, switchLink: 'command:x?c' },
     { label: 'NoLink', active: false, result: ok },
-  ]);
+  ], NOW);
   const heads = md.split('\n\n').map((b) => b.split('\n')[0]);
   assert.equal(heads[0].includes('[Switch]'), false);
   assert.equal(heads[1], '$(account) **There** · [Switch](command:x?b)');
@@ -227,12 +262,12 @@ test('usageMarkdown shows an expired account as Token expired, with a Renew link
     { label: 'Old', active: false, expired: true, result: ok, switchLink: 'command:x?o', renewLink: 'command:r?o' },
     { label: 'Bare', active: false, expired: true, result: { error: 'boom' } },
     { label: 'Mine', active: true, expired: true, result: undefined, switchLink: 'command:x?m', renewLink: 'command:r?m' },
-  ]);
+  ], NOW);
   assert.equal(
     md,
     [
       `<span style="color:var(--vscode-charts-green);">$(check) **Mine**</span>\n- ${red('**Token expired**')} · [Renew](command:r?m)`,
-      '$(account) **Fresh**\n- Current session: **48%** · resets Nov 27 at 7:10pm',
+      '$(account) **Fresh**\n- Current session: **48%** · resets tomorrow at 19:10',
       `${red('$(account) **Old**')}\n- ${red('**Token expired**')} · [Renew](command:r?o)`,
       `${red('$(account) **Bare**')}\n- ${red('**Token expired**')}`,
     ].join('\n\n'),
@@ -243,7 +278,7 @@ test('usageMarkdown shows an expired account as Token expired, with a Renew link
 test('usageMarkdown ranks an expired account with those at their limit', () => {
   const full = { usage: [{ name: 'Current week', percent: 100 }] };
   const ok = { usage: WINDOWS.slice(0, 1) };
-  const order = (rows) => usageMarkdown(rows).split('\n\n').map((b) => /\*\*(\w)\*\*/.exec(b)[1]);
+  const order = (rows) => usageMarkdown(rows, NOW).split('\n\n').map((b) => /\*\*(\w)\*\*/.exec(b)[1]);
   assert.deepEqual(
     order([
       { label: 'A', active: false, expired: true, result: ok },
@@ -293,13 +328,28 @@ test('usageMarkdown says "not read" with a Refresh link for a row that is not be
     { label: 'Idle', active: false, result: undefined, refreshLink: 'command:refresh' },
     { label: 'Busy', active: false, result: undefined },
     { label: 'Read', active: false, result: { usage: WINDOWS.slice(0, 1) }, refreshLink: 'command:refresh' },
-  ]);
+  ], NOW);
   assert.equal(
     md,
     [
       '$(account) **Idle**\n- not read · open the account menu or [Refresh](command:refresh)',
       '$(account) **Busy**\n- reading…',
-      '$(account) **Read**\n- Current session: **48%** · resets Nov 27 at 7:10pm',
+      '$(account) **Read**\n- Current session: **48%** · resets tomorrow at 19:10',
     ].join('\n\n'),
+  );
+});
+
+test('usageSummary and usageMarkdown write reset days when shown, so tomorrow becomes today', () => {
+  const full = { usage: [{ name: 'Current week', percent: 100, resetsAt: new Date(2026, 11, 2, 20, 0).getTime() }] };
+  assert.equal(usageSummary(full, new Date(2026, 11, 1, 23, 0).getTime()), 'limit reached · resets tomorrow at 20:00');
+  assert.equal(usageSummary(full, new Date(2026, 11, 2, 0, 30).getTime()), 'limit reached · resets today at 20:00');
+  assert.equal(usageSummary(full, new Date(2026, 10, 29).getTime()), 'limit reached · resets Wednesday (Dec 2) at 20:00');
+});
+
+test('usageMarkdown says when a held row waits for its wake time', () => {
+  const rows = [{ label: 'Work', active: true, result: undefined, waitsFor: new Date(2026, 10, 27, 6, 15).getTime() }];
+  assert.equal(
+    usageMarkdown(rows, NOW),
+    '<span style="color:var(--vscode-charts-green);">$(check) **Work**</span>\n- not read · waits for the wake tomorrow at 06:15',
   );
 });

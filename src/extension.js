@@ -11,7 +11,19 @@ const {
   validateEmail,
   validateToken,
 } = require('./accounts');
-const { fetchUsage, hourStart, isUsageDue, usageMarkdown, usageSummary } = require('./usage');
+const { fetchTurnUsage, fetchUsage, hourStart, isUsageDue, usageMarkdown, usageSummary } = require('./usage');
+const { formatDay, formatDayTime } = require('./time');
+const {
+  WAKE_RETRY_MS,
+  claimWake,
+  dueWakeSlot,
+  finishWake,
+  formatWakeTimes,
+  holdWake,
+  parseWakeTimes,
+  wakeTimeChoices,
+  upcomingWake,
+} = require('./wake');
 const { TOKEN_VAR } = require('./envvars');
 const claude = require('./claude');
 
@@ -80,13 +92,69 @@ function activate(context) {
         }),
     );
 
-  // Each minute, a look at the clock: when a new hour has begun, the status bar
-  // is drawn again (an account may have crossed its 30 days) and what is due is
-  // read. Comparing clock hours, rather than timing an hour, keeps the reads on
-  // the hour after drift or sleep, which delay timers. A window in the
-  // background at the turn of the hour catches up when it gets focus.
+  // A wake time that is due is sent from whichever window claims it first,
+  // focused or not (see wake.js); the turns also read every account's usage.
+  // The claim is renewed each minute while the turns run. Accounts whose turn
+  // failed for a passing reason (offline, a timeout) are tried again every
+  // WAKE_RETRY_MS while the time's grace lasts; the claim is marked done once
+  // none is left.
+  const wakeDir = context.globalStorageUri.fsPath;
+  let wakeSending; // the time whose turns are running in this window
+  let wakeRetry; // { slot, tokens, at }: what this window has still to do for a time
+  let wakeErrorSlot; // a storage error is shown once per time, not every minute
+  const wakeIfDue = async () => {
+    const now = Date.now();
+    const slot = wakeSending ?? dueWakeSlot(wakeTimes(), now);
+    if (slot === undefined) return;
+    let sent = false;
+    try {
+      if (wakeSending !== undefined) {
+        holdWake(wakeDir, slot);
+        return;
+      }
+      let tokens;
+      if (wakeRetry?.slot === slot) {
+        if (now < wakeRetry.at) return;
+        tokens = wakeRetry.tokens;
+        holdWake(wakeDir, slot);
+      } else {
+        if (!claimWake(wakeDir, slot, now)) return;
+        tokens = await usage.knownTokens(store);
+      }
+      wakeRetry = undefined;
+      if (tokens.size > 0) {
+        wakeSending = slot;
+        try {
+          await usage.refresh(store, { wake: tokens });
+        } finally {
+          wakeSending = undefined;
+        }
+        sent = true;
+        const failed = [...tokens].filter((t) => usage.wakeFailed.has(t));
+        if (failed.length > 0) {
+          wakeRetry = { slot, tokens: new Set(failed), at: Date.now() + WAKE_RETRY_MS };
+          return;
+        }
+      }
+      finishWake(wakeDir, slot);
+    } catch (err) {
+      if (wakeErrorSlot !== slot) showError(err);
+      wakeErrorSlot = slot;
+      // The turns went out but the claim could not be marked done: only that is tried again.
+      if (sent && !wakeRetry) wakeRetry = { slot, tokens: new Set(), at: Date.now() + WAKE_RETRY_MS };
+    }
+  };
+  const checkWake = () => wakeIfDue().catch(showError);
+
+  // Each minute, a look at the clock: a wake time due is sent, and when a new
+  // hour has begun, the status bar is drawn again (an account may have crossed
+  // its 30 days) and what is due is read. Comparing clock times, rather than
+  // timing an hour, keeps them on time after drift or sleep, which delay
+  // timers. A window in the background at the turn of the hour catches up when
+  // it gets focus.
   let hour = hourStart(Date.now());
   const timer = setInterval(() => {
+    checkWake();
     const now = hourStart(Date.now());
     if (now === hour) return;
     hour = now;
@@ -105,6 +173,7 @@ function activate(context) {
     command('claudeAccounts.remove', removeFlow),
     command('claudeAccounts.renew', (s, id) => renewFlow(s, usage, id)),
     vscode.commands.registerCommand('claudeAccounts.refreshUsage', () => refreshUsage(true)),
+    vscode.commands.registerCommand(WAKE_TIMES_COMMAND, () => wakeTimesFlow().catch(showError)),
     vscode.window.onDidChangeWindowState((state) => {
       if (!state.focused) return;
       refreshLoginEmail();
@@ -112,6 +181,10 @@ function activate(context) {
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('claudeAccounts.showUsage')) refreshUsage(false, true);
+      if (e.affectsConfiguration('claudeAccounts.wakeTimes')) {
+        refresh(); // the tooltip lists the times
+        checkWake(); // a time just added may be due
+      }
       if (e.affectsConfiguration(claude.ENV_SETTING_ID)) {
         updateTerminals(); // a switch, remove, renew or an edit by hand
         refresh();
@@ -125,11 +198,61 @@ function activate(context) {
   refresh();
   refreshLoginEmail();
   refreshUsage(false, true);
+  checkWake();
   statusBar.show();
 }
 
 function showUsage() {
   return vscode.workspace.getConfiguration('claudeAccounts').get('showUsage', true);
+}
+
+// The tooltip's line about wake times, after `before`; empty when there are
+// none. withLink: a Markdown tooltip, which gets a Change link.
+function wakeLine(before, withLink = false) {
+  const times = wakeTimes();
+  if (times.length === 0) return '';
+  const change = withLink ? ` · [Change](command:${WAKE_TIMES_COMMAND})` : '';
+  return `${before}Every account is woken at ${formatWakeTimes(times)}.${change}`;
+}
+
+const WAKE_TIMES_COMMAND = 'claudeAccounts.setWakeTimes';
+
+// Sets claudeAccounts.wakeTimes from a list of every quarter hour (see
+// wakeTimeChoices) with the current times ticked, so they need not be typed
+// into settings.json. Typing filters the list ("06" shows 06:00 to 06:45).
+// Nothing ticked turns waking off.
+async function wakeTimesFlow() {
+  const current = wakeTimes();
+  const ticked = new Set(formatWakeTimes(current).split(', '));
+  const items = wakeTimeChoices(current).map((t) => ({ label: formatWakeTimes([t]) }));
+  const picker = vscode.window.createQuickPick();
+  picker.title = 'Wake times';
+  picker.placeholder =
+    'Tick the times at which every account gets one tiny Haiku turn, starting its 5-hour session. Keep them a few minutes over 5 hours apart.';
+  picker.canSelectMany = true;
+  picker.ignoreFocusOut = true;
+  picker.items = items;
+  picker.selectedItems = items.filter((item) => ticked.has(item.label));
+  if (picker.selectedItems.length > 0) picker.activeItems = [picker.selectedItems[0]]; // opens scrolled there
+  const picked = await new Promise((resolve) => {
+    picker.onDidAccept(() => {
+      resolve(picker.selectedItems);
+      picker.hide();
+    });
+    picker.onDidHide(() => resolve(undefined));
+    picker.show();
+  });
+  picker.dispose();
+  if (!picked) return;
+  const times = picked.map((item) => item.label).sort(); // "HH:MM" sorts as time
+  await vscode.workspace.getConfiguration('claudeAccounts').update('wakeTimes', times, vscode.ConfigurationTarget.Global);
+  vscode.window.showInformationMessage(
+    times.length > 0 ? `Every account will be woken at ${times.join(', ')}.` : 'Wake times are off.',
+  );
+}
+
+function wakeTimes() {
+  return parseWakeTimes(vscode.workspace.getConfiguration('claudeAccounts').get('wakeTimes', []));
 }
 
 // Cache key of the /login account, which has no token here.
@@ -154,6 +277,7 @@ class UsageCache {
     this.forgets = new Map(); // token -> times forgotten, so a read in flight is dropped
     this.running = undefined;
     this.again = undefined; // a read asked for while one runs
+    this.wakeFailed = new Set(); // tokens of the last wake whose turn failed for a passing reason
   }
 
   get(token) {
@@ -186,17 +310,27 @@ class UsageCache {
     for (const listener of this.listeners) listener();
   }
 
-  // request: { force, tokens }. Reads the active token (the /login account's
-  // when there is none) and the /login account when due; `tokens` adds saved
-  // accounts asked for (the switch menu), read when due too; force reads every
-  // known token. A read asked for while one runs is not dropped: it runs once
-  // that one ends, merged with any other such request, since the running read
-  // listed its tokens before the request came in.
+  // request: { force, tokens, wake }. Reads the active token (the /login
+  // account's when there is none) and the /login account when due; `tokens`
+  // adds saved accounts asked for (the switch menu), read when due too; force
+  // reads every known token. `wake` lists the tokens a wake time sends the
+  // Haiku turn for (DEFAULT_KEY: the /login account), even with showUsage off;
+  // the ones whose turn failed for a passing reason are left in wakeFailed. A read asked for while
+  // one runs is not dropped: it runs once that one ends, merged with any other
+  // such request, since the running read listed its tokens before the request came in.
   refresh(store, request = {}) {
-    const asked = { force: Boolean(request.force), tokens: new Set(request.tokens ?? []) };
+    const asked = {
+      force: Boolean(request.force),
+      tokens: new Set(request.tokens ?? []),
+      wake: new Set(request.wake ?? []),
+    };
     if (this.running) {
       this.again = this.again
-        ? { force: this.again.force || asked.force, tokens: new Set([...this.again.tokens, ...asked.tokens]) }
+        ? {
+            force: this.again.force || asked.force,
+            tokens: new Set([...this.again.tokens, ...asked.tokens]),
+            wake: new Set([...this.again.wake, ...asked.wake]),
+          }
         : asked;
       return this.running;
     }
@@ -217,13 +351,11 @@ class UsageCache {
     return this.running;
   }
 
-  async read(store, { force, tokens: asked }) {
-    if (!showUsage()) {
-      this.results.clear();
-      return;
-    }
-    // An expired account is not read, which would spend its quota; its row only
-    // says so. That holds for the active account too.
+  // Every token that may be read or woken: saved accounts whose token has not
+  // expired (an expired one is never used, which would spend its quota; its row
+  // only says so), the active token unless it is an expired account's, and the
+  // /login account (DEFAULT_KEY).
+  async knownTokens(store) {
     const now = Date.now();
     const accounts = store.list();
     const tokens = await Promise.all(accounts.map((a) => store.token(a.id)));
@@ -232,21 +364,43 @@ class UsageCache {
     const active = claude.activeToken();
     if (active && !expired.has(active)) known.add(active);
     known.add(DEFAULT_KEY);
+    return known;
+  }
+
+  async read(store, { force, tokens: asked, wake }) {
+    const reads = showUsage();
+    if (!reads) this.results.clear();
+    if (!reads && wake.size === 0) return;
+    const known = await this.knownTokens(store);
     for (const token of this.results.keys()) if (!known.has(token)) this.results.delete(token);
 
-    const wanted = force ? known : new Set([active ?? DEFAULT_KEY, DEFAULT_KEY, ...asked]);
-    const due = [...wanted].filter((t) => known.has(t) && isUsageDue(this.results.get(t), Date.now(), force));
-    this.reading = new Set(due);
+    // The active token's hourly read is a Haiku turn, which would start its
+    // session window; with a wake time coming within one window it waits, so
+    // that time is the one that starts it. A read asked for still runs.
+    const active = claude.activeToken();
+    const hold = active && !force && !asked.has(active) && upcomingWake(wakeTimes(), Date.now()) !== undefined;
+    const wanted = !reads ? [] : force ? known : [hold ? DEFAULT_KEY : active ?? DEFAULT_KEY, DEFAULT_KEY, ...asked];
+    const woken = [...wake].filter((t) => known.has(t));
+    const due = [...new Set(wanted)].filter(
+      (t) => known.has(t) && !wake.has(t) && isUsageDue(this.results.get(t), Date.now(), force),
+    );
+    if (wake.size > 0) this.wakeFailed = new Set();
+    this.reading = new Set([...woken, ...due]);
     // One at a time: each read starts the Claude Code CLI for a few seconds.
-    for (const token of due) {
+    for (const token of [...woken, ...due]) {
+      const turn = wake.has(token);
       // Timed from the start of the read: what it shows may be from before a mark it ran across.
       const readAt = Date.now();
       const forgets = this.forgets.get(token);
       let result;
       try {
-        result = { usage: await fetchUsage(token || undefined, claude.runUsage), readAt };
+        const windows = turn
+          ? await fetchTurnUsage(token || undefined, claude.runTurn)
+          : await fetchUsage(token || undefined, claude.runUsage);
+        result = { usage: windows, readAt };
       } catch (err) {
         result = { error: err?.message ?? String(err), readAt };
+        if (turn && err?.transient) this.wakeFailed.add(token);
       }
       if (this.forgets.get(token) === forgets) this.results.set(token, result);
       this.reading.delete(token);
@@ -270,17 +424,23 @@ async function statusBarView(store, usage) {
   const warning = account && isExpired(account, Date.now()) ? '$(warning) ' : '';
   return {
     text: `$(tokenswap-logo) ${warning}${name}`,
-    tooltip: showUsage() ? await usageTooltip(store, usage, token, account) : `Claude Code account: ${name}. Click to switch.`,
+    tooltip: showUsage()
+      ? await usageTooltip(store, usage, token, account)
+      : `Claude Code account: ${name}. Click to switch.${wakeLine(' ')}`,
   };
 }
 
 async function usageTooltip(store, usage, activeToken, activeAccount) {
   const rows = [];
   const now = Date.now();
+  // The active token's hourly read waits for a wake time coming (see UsageCache.read).
+  const upcoming = activeToken ? upcomingWake(wakeTimes(), now) : undefined;
+  const waitsFor = upcoming; // ms of that wake time, or undefined
   for (const a of store.list()) {
     const token = await store.token(a.id);
     const result = token ? usage.get(token) : { error: 'token missing: remove and add the account again' };
     const row = { label: displayName(a), active: a.id === activeAccount?.id, result, switchLink: switchLink(a.id) };
+    if (row.active && !usage.isReading(token)) row.waitsFor = waitsFor;
     // Only the active account is read on its own; the others wait to be asked for.
     if (!row.active && !usage.isReading(token)) row.refreshLink = REFRESH_LINK;
     if (isExpired(a, now)) {
@@ -289,7 +449,10 @@ async function usageTooltip(store, usage, activeToken, activeAccount) {
     }
     rows.push(row);
   }
-  if (activeToken && !activeAccount) rows.push({ label: UNSAVED_LABEL, active: true, result: usage.get(activeToken) });
+  if (activeToken && !activeAccount) {
+    const reading = usage.isReading(activeToken);
+    rows.push({ label: UNSAVED_LABEL, active: true, result: usage.get(activeToken), waitsFor: reading ? undefined : waitsFor });
+  }
   rows.push({
     label: `${store.defaultLabel()} · /login`,
     active: !activeToken,
@@ -299,19 +462,26 @@ async function usageTooltip(store, usage, activeToken, activeAccount) {
 
   const md = new vscode.MarkdownString(undefined, true);
   md.supportHtml = true; // the coloured spans of usageMarkdown
-  md.isTrusted = { enabledCommands: ['claudeAccounts.refreshUsage', SWITCH_TO_COMMAND, 'claudeAccounts.renew'] };
+  md.isTrusted = {
+    enabledCommands: ['claudeAccounts.refreshUsage', SWITCH_TO_COMMAND, 'claudeAccounts.renew', WAKE_TIMES_COMMAND],
+  };
   md.appendMarkdown('**Claude Code usage**\n\n');
-  md.appendMarkdown(`${usageMarkdown(rows)}\n\n`);
+  md.appendMarkdown(`${usageMarkdown(rows, now)}\n\n`);
   const readAt = usage.get(activeToken ?? DEFAULT_KEY)?.readAt;
-  const time = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  const hourly = 'at the start of every hour';
-  const activeRead = readAt ? `Active account read at ${time(readAt)} (${hourly})` : `Active account read ${hourly}`;
+  const hourly =
+    waitsFor !== undefined
+      ? `waits for the wake ${formatDayTime(waitsFor, now)}, since a read now would start its session`
+      : 'at the start of every hour';
+  const activeRead = readAt
+    ? `Active account read ${formatDayTime(readAt, now)} (${hourly})`
+    : `Active account read ${hourly}`;
   const others = store.list().some((a) => a.id !== activeAccount?.id);
   md.appendMarkdown(
     others
       ? `${activeRead} · others when you open the account menu or [Refresh](${REFRESH_LINK})`
       : `${activeRead} · [Refresh](${REFRESH_LINK}) · click the status bar for more`,
   );
+  md.appendMarkdown(wakeLine('\n\n', true));
   return md;
 }
 
@@ -405,6 +575,13 @@ function buildSwitchItems(accounts, defaultLabel, active, hasToken, tokens, usag
     items.push({ label: '$(refresh) Renew token…', isAction: true, run: (store) => renewFlow(store, usage) });
   }
   if (accounts.length > 0) items.push({ label: '$(trash) Remove account…', isAction: true, run: removeFlow });
+  const times = wakeTimes();
+  items.push({
+    label: '$(clock) Wake times…',
+    description: times.length > 0 ? formatWakeTimes(times) : 'off',
+    isAction: true,
+    run: wakeTimesFlow,
+  });
   return items;
 }
 
@@ -590,7 +767,7 @@ async function renewFlow(store, usage, id) {
         description: isExpired(a, now)
           ? 'token expired'
           : typeof a.addedAt === 'number'
-            ? `expires ${new Date(a.addedAt + TOKEN_LIFETIME_MS).toLocaleDateString()}`
+            ? `expires ${formatDay(a.addedAt + TOKEN_LIFETIME_MS, now)}`
             : undefined,
         account: a,
       })),

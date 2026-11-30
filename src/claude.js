@@ -123,20 +123,33 @@ function readLoginEmail() {
   });
 }
 
+// The CLI runs in the temp folder with only local settings (none there), so no
+// project, hook, plugin or MCP server of the user's is loaded, and it saves no session.
+const ISOLATED = ['--no-session-persistence', '--setting-sources', 'local', '--strict-mcp-config'];
+// The smallest turn the CLI sends: Haiku, its own system prompt replaced by a
+// line, no tools, no skills or commands. About 870 input and 4 output tokens
+// (Claude Code 2.1.332); with the default system prompt it was about 3,900 input.
+const TURN_ARGS = ['-p', 'Say only: ok', '--model', 'haiku', '--system-prompt', 'Answer in one word.',
+  '--max-turns', '1', '--tools', '', '--disable-slash-commands', '--output-format', 'stream-json', '--verbose'];
+
+// One tiny Haiku turn for the token (undefined: the /login account). Its
+// stream-json output carries the account's usage (see usage.js), and sending
+// it starts the account's 5-hour session window if none is running.
+function runTurn(token) {
+  return runCli([...TURN_ARGS, ...ISOLATED], token);
+}
+
 // Reads usage through the CLI (see usage.js): `/usage` for the /login account
-// (token undefined), and one tiny Haiku turn with no tools for a token, which
-// /usage cannot read. It runs in the temp folder with only local settings
-// (none there), so no project, hook, plugin or MCP server of the user's is
-// loaded, and it saves no session.
+// (token undefined), which makes no model request, and the Haiku turn for a
+// token, which /usage cannot read.
 function runUsage(token) {
+  return token ? runTurn(token) : runCli(['-p', '/usage', ...ISOLATED], undefined);
+}
+
+function runCli(args, token) {
   const bin = bundledClaudeBinary();
   if (!bin) return Promise.reject(new Error('the Claude Code CLI was not found in the Claude Code extension'));
   const env = cliEnv(token);
-  const isolated = ['--no-session-persistence', '--setting-sources', 'local', '--strict-mcp-config'];
-  const args = token
-    ? ['-p', 'Reply with just: ok', '--model', 'haiku', '--max-turns', '1', '--tools', '',
-       '--output-format', 'stream-json', '--verbose', ...isolated]
-    : ['-p', '/usage', ...isolated];
   return new Promise((resolve) => {
     const child = execFile(
       bin,
@@ -144,7 +157,7 @@ function runUsage(token) {
       { cwd: os.tmpdir(), env, timeout: USAGE_TIMEOUT_MS, maxBuffer: 1024 * 1024, windowsHide: true },
       (err, stdout, stderr) => {
         const timedOut = err?.killed === true;
-        resolve({ stdout, stderr: timedOut ? 'claude /usage timed out' : stderr, failed: Boolean(err) });
+        resolve({ stdout, stderr: timedOut ? 'the Claude Code CLI timed out' : stderr, failed: Boolean(err) });
       },
     );
     child.stdin?.end();
@@ -152,6 +165,7 @@ function runUsage(token) {
 }
 
 module.exports = {
+  runTurn,
   runUsage,
   readLoginEmail,
   ENV_SETTING_ID,

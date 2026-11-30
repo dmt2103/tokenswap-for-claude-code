@@ -14,22 +14,29 @@
 //   {"type":"rate_limit_event","rate_limit_info":{..."unifiedWindows":
 //     {"five_hour":{"utilization":0.48,"resetsAt":1795781400},"seven_day":{...}}}}
 
+const { formatDayTime, parseUsageReset } = require('./time');
+
 const USAGE_LINE = /^\s*(.+?):\s*(\d+(?:\.\d+)?)%\s+used(?:\s*·\s*resets\s+(.+?))?\s*$/;
 const MAX_MESSAGE_LENGTH = 200;
-// Returns [{ name, percent, resets }] in output order, empty when none match.
-// Only the windows a setup-token account can also show are kept, under the
-// same names, so every account in the tooltip has the same rows: a window for
-// one model, such as "Current week (Fable)", is dropped, and "(all models)" is
-// taken off the week. The time zone in brackets after a reset time is dropped
-// to keep rows short.
-function parseUsageText(text) {
+// Returns [{ name, percent, resetsAt }] in output order, empty when none
+// match; resetsAt is ms (see parseUsageReset), or a reset that reads otherwise
+// is kept as written in `resets`. Only the windows a setup-token account can
+// also show are kept, under the same names, so every account in the tooltip
+// has the same rows: a window for one model, such as "Current week (Fable)",
+// is dropped, and "(all models)" is taken off the week. The time zone in
+// brackets after a reset time is that of this machine, so it is dropped.
+function parseUsageText(text, now = Date.now()) {
   const windows = [];
   for (const line of String(text ?? '').split(/\r?\n/)) {
     const m = USAGE_LINE.exec(line);
     if (!m) continue;
     const name = m[1].replace(/\s*\(all models\)$/, '');
     if (name.includes('(')) continue;
-    windows.push({ name, percent: Number(m[2]), resets: m[3]?.replace(/\s*\([^)]*\)$/, '') });
+    const window = { name, percent: Number(m[2]), resetsAt: undefined };
+    const resets = m[3]?.replace(/\s*\([^)]*\)$/, '');
+    if (resets) window.resetsAt = parseUsageReset(resets, now);
+    if (resets && window.resetsAt === undefined) window.resets = resets;
+    windows.push(window);
   }
   return windows;
 }
@@ -40,14 +47,11 @@ const WINDOW_NAMES = [
   ['seven_day_overage_included', 'Current week (with extra usage)'],
 ];
 
-// Local time written the way /usage writes it, e.g. "Nov 27 at 7:10pm" or
-// "Dec 2 at 8pm", so a token account's reset reads like the /login account's.
-function formatResetTime(ms) {
-  const d = new Date(ms);
-  const month = d.toLocaleString('en-US', { month: 'short' });
-  const hour = d.getHours() % 12 || 12;
-  const minute = d.getMinutes() ? `:${String(d.getMinutes()).padStart(2, '0')}` : '';
-  return `${month} ${d.getDate()} at ${hour}${minute}${d.getHours() < 12 ? 'am' : 'pm'}`;
+// When a window resets, written when it is shown (see time.js): "today at
+// 19:10", "Wednesday (Dec 2) at 20:00", or what /usage wrote if it could not
+// be read as a time.
+function resetText(window, now = Date.now()) {
+  return window.resetsAt !== undefined ? formatDayTime(window.resetsAt, now) : window.resets;
 }
 
 function jsonLines(text) {
@@ -65,7 +69,7 @@ function jsonLines(text) {
 
 // Windows from the last rate_limit_event in stream-json output, in the same
 // shape as parseUsageText; empty when there is none.
-function parseRateLimitEvent(text, formatTime = formatResetTime) {
+function parseRateLimitEvent(text) {
   const event = jsonLines(text)
     .filter((m) => m?.type === 'rate_limit_event' && m.rate_limit_info?.unifiedWindows)
     .pop();
@@ -78,7 +82,7 @@ function parseRateLimitEvent(text, formatTime = formatResetTime) {
     windows.push({
       name,
       percent: Math.round(w.utilization * 100),
-      resets: Number.isFinite(w.resetsAt) ? formatTime(w.resetsAt * 1000) : undefined,
+      resetsAt: Number.isFinite(w.resetsAt) ? w.resetsAt * 1000 : undefined,
     });
   }
   return windows;
@@ -108,20 +112,34 @@ function firstMessage(text) {
 // `run(token)` runs the CLI for that token (undefined: the /login account),
 // `/usage` or the Haiku turn as described above, and resolves to
 // { stdout, stderr, failed }.
-async function fetchUsage(token, run) {
+async function fetchUsage(token, run, now = Date.now()) {
+  if (token) return fetchTurnUsage(token, run);
   const { stdout, stderr, failed } = await run(token);
-  if (token) {
-    const windows = parseRateLimitEvent(stdout);
-    if (windows.length > 0) return windows;
-    const why = firstMessage(resultError(stdout)) ?? firstMessage(stderr);
-    throw new Error(why ?? 'Claude Code reported no usage for this token');
-  }
-  const windows = parseUsageText(stdout);
+  const windows = parseUsageText(stdout, now);
   if (windows.length > 0) return windows;
   // Without plan usage /usage still exits cleanly and prints only session
   // cost, which would read as nonsense in the tooltip.
   if (!failed) throw new Error('claude /usage showed no plan usage');
   throw new Error(firstMessage(stderr) ?? firstMessage(stdout) ?? 'claude /usage failed');
+}
+
+// `runTurn(token)` runs the Haiku turn for that token (undefined: the /login
+// account) and resolves to { stdout, stderr, failed }; the usage comes from
+// its rate_limit_event. A wake time uses it for every account, /login too.
+// A turn that gives no usage throws an error whose `transient` says whether
+// trying again may help: true when there is no result at all (a timeout, since
+// the CLI keeps retrying while offline, or a crash) or the server failed (5xx);
+// false when the server refused it (a bad token, a limit), the CLI did (not
+// logged in), or the turn went through without reporting usage.
+async function fetchTurnUsage(token, runTurn) {
+  const { stdout, stderr } = await runTurn(token);
+  const windows = parseRateLimitEvent(stdout);
+  if (windows.length > 0) return windows;
+  const why = firstMessage(resultError(stdout)) ?? firstMessage(stderr);
+  const err = new Error(why ?? 'Claude Code reported no usage for this account');
+  const result = jsonLines(stdout).find((m) => m?.type === 'result');
+  err.transient = !result || (result.is_error === true && result.api_error_status >= 500);
+  throw err;
 }
 
 // Also escapes `$`, so a name like $(warning) is not drawn as an icon.
@@ -131,9 +149,10 @@ function escapeMarkdown(text) {
     .replace(/[\\`*_{}[\]()#+\-.!|<>~$]/g, '\\$&');
 }
 
-// One window as a Markdown line, e.g. "Current session: **48%** · resets 7:10pm".
-function formatWindow({ name, percent, resets }) {
-  return `${escapeMarkdown(name)}: **${percent}%**${resets ? ` · resets ${escapeMarkdown(resets)}` : ''}`;
+// One window as a Markdown line, e.g. "Current session: **48%** · resets today at 19:10".
+function formatWindow(window, now = Date.now()) {
+  const resets = resetText(window, now);
+  return `${escapeMarkdown(window.name)}: **${window.percent}%**${resets ? ` · resets ${escapeMarkdown(resets)}` : ''}`;
 }
 
 // The window that has stopped the account, if any: the last full window, so
@@ -174,11 +193,12 @@ function shortName(name) {
 
 // One line for an account in the switch menu, from its cached result
 // ({ usage } or { error }, undefined when not read), e.g. "48% session · 51% week".
-function usageSummary(result) {
+function usageSummary(result, now = Date.now()) {
   if (!result) return 'not read';
   if (result.error) return `could not read: ${result.error}`;
   const limit = limitWindow(result.usage);
-  if (limit) return `limit reached${limit.resets ? ` · resets ${limit.resets}` : ''}`;
+  const resets = limit && resetText(limit, now);
+  if (limit) return `limit reached${resets ? ` · resets ${resets}` : ''}`;
   return result.usage.map((w) => `${w.percent}% ${shortName(w.name)}`).join(' · ');
 }
 
@@ -189,7 +209,8 @@ function colored(text, color) {
   return `<span style="color:var(--vscode-charts-${color});">${text}</span>`;
 }
 
-function formatLimit({ resets }) {
+function formatLimit(window, now) {
+  const resets = resetText(window, now);
   return colored(`**Limit reached**${resets ? ` · resets ${escapeMarkdown(resets)}` : ''}`, 'red');
 }
 
@@ -201,11 +222,12 @@ function formatLimit({ resets }) {
 // supportHtml for the colours. A row with a switchLink (a command: URI) gets a
 // Switch link after its name, unless it is the active account or at its limit
 // (switching to it would get nothing done). A row with no result and a
-// refreshLink is not being read: it says "not read" and links to Refresh. A row with expired: true (its saved
+// refreshLink is not being read: it says "not read" and links to Refresh; one
+// with waitsFor (ms of a wake time) is held for it and says so instead. A row with expired: true (its saved
 // token is past 30 days) shows only "Token expired", in red, with a Renew link
 // when it has a renewLink; it ranks with the accounts at their limit and has no
 // Switch link.
-function usageMarkdown(rows) {
+function usageMarkdown(rows, now = Date.now()) {
   const limitOf = ({ result }) => (result?.usage ? limitWindow(result.usage) : undefined);
   const rank = (r) => (r.active ? 0 : limitOf(r) || r.expired ? 2 : 1);
   const ordered = [0, 1, 2].flatMap((n) => rows.filter((r) => rank(r) === n));
@@ -218,12 +240,15 @@ function usageMarkdown(rows) {
     const link = !active && !limit && !expired && switchLink ? ` · [Switch](${switchLink})` : '';
     const lines = [`${color ? colored(name, color) : name}${link}`];
     if (expired) lines.push(`- ${colored('**Token expired**', 'red')}${renewLink ? ` · [Renew](${renewLink})` : ''}`);
+    else if (!result && row.waitsFor !== undefined) {
+      lines.push(`- not read · waits for the wake ${escapeMarkdown(formatDayTime(row.waitsFor, now))}`);
+    }
     else if (!result && row.refreshLink) {
       lines.push(`- not read · open the account menu or [Refresh](${row.refreshLink})`);
     } else if (!result) lines.push('- reading…');
     else if (result.error) lines.push(`- ${escapeMarkdown(result.error)}`);
-    else if (limit) lines.push(`- ${formatLimit(limit)}`);
-    else for (const w of result.usage) lines.push(`- ${formatWindow(w)}`);
+    else if (limit) lines.push(`- ${formatLimit(limit, now)}`);
+    else for (const w of result.usage) lines.push(`- ${formatWindow(w, now)}`);
     blocks.push(lines.join('\n'));
   }
   return blocks.join('\n\n');
@@ -232,9 +257,9 @@ function usageMarkdown(rows) {
 module.exports = {
   parseUsageText,
   parseRateLimitEvent,
-  formatResetTime,
   firstMessage,
   fetchUsage,
+  fetchTurnUsage,
   escapeMarkdown,
   formatWindow,
   hourStart,
