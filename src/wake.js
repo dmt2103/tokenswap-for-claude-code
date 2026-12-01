@@ -26,8 +26,7 @@ const WAKE_RETRY_MS = 2 * 60 * 1000;
 const CLAIM_STALE_MS = 10 * 60 * 1000;
 // Claim files older than this are deleted when a new time is claimed.
 const CLAIM_KEEP_MS = 2 * 24 * 60 * 60 * 1000;
-// A plan's session window: a turn starts one this long if none is running.
-const SESSION_MS = 5 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
 const CLAIM_PREFIX = 'wake-';
 const DONE = 'done';
 
@@ -61,15 +60,11 @@ function dueWakeSlot(times, now) {
   return due;
 }
 
-// The next wake time (ms) if it comes within one session window, else
-// undefined: a turn sent now would start a window that runs past it, and that
-// time would wake nothing.
-function upcomingWake(times, now) {
-  let next;
-  for (const slot of [...slotsOn(times, now, 0), ...slotsOn(times, now, 1)]) {
-    if (slot > now && slot - now <= SESSION_MS && (next === undefined || slot < next)) next = slot;
-  }
-  return next;
+// The first wake time (ms) in the clock hour that begins at `hourStart` (local
+// ms, see usage.js), or undefined: an hourly read at that hour is left to the
+// wake turn, which reads the usage too.
+function wakeInHour(times, hourStart) {
+  return slotsOn(times, hourStart, 0).find((slot) => slot >= hourStart && slot < hourStart + HOUR_MS);
 }
 
 const claimFile = (dir, slot) => path.join(dir, `${CLAIM_PREFIX}${slot}`);
@@ -136,7 +131,7 @@ module.exports = {
   CLAIM_STALE_MS,
   parseWakeTimes,
   dueWakeSlot,
-  upcomingWake,
+  wakeInHour,
   claimWake,
   holdWake,
   finishWake,

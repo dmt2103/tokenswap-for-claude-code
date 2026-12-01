@@ -22,7 +22,7 @@ const {
   holdWake,
   parseWakeTimes,
   wakeTimeChoices,
-  upcomingWake,
+  wakeInHour,
 } = require('./wake');
 const { TOKEN_VAR } = require('./envvars');
 const claude = require('./claude');
@@ -374,11 +374,12 @@ class UsageCache {
     const known = await this.knownTokens(store);
     for (const token of this.results.keys()) if (!known.has(token)) this.results.delete(token);
 
-    // The active token's hourly read is a Haiku turn, which would start its
-    // session window; with a wake time coming within one window it waits, so
-    // that time is the one that starts it. A read asked for still runs.
+    // The active token's hourly read is a Haiku turn; in an hour that has a
+    // wake time it is skipped, since that time's turn reads the usage too. A
+    // read asked for still runs. In other hours it runs, and starts the session
+    // window if none is running, even when a wake time comes within it.
     const active = claude.activeToken();
-    const hold = active && !force && !asked.has(active) && upcomingWake(wakeTimes(), Date.now()) !== undefined;
+    const hold = active && !force && !asked.has(active) && wakeInHour(wakeTimes(), hourStart(Date.now())) !== undefined;
     const wanted = !reads ? [] : force ? known : [hold ? DEFAULT_KEY : active ?? DEFAULT_KEY, DEFAULT_KEY, ...asked];
     const woken = [...wake].filter((t) => known.has(t));
     const due = [...new Set(wanted)].filter(
@@ -433,9 +434,8 @@ async function statusBarView(store, usage) {
 async function usageTooltip(store, usage, activeToken, activeAccount) {
   const rows = [];
   const now = Date.now();
-  // The active token's hourly read waits for a wake time coming (see UsageCache.read).
-  const upcoming = activeToken ? upcomingWake(wakeTimes(), now) : undefined;
-  const waitsFor = upcoming; // ms of that wake time, or undefined
+  // The active token's hourly read is skipped in an hour that has a wake time (see UsageCache.read).
+  const waitsFor = activeToken ? wakeInHour(wakeTimes(), hourStart(now)) : undefined; // ms, or undefined
   for (const a of store.list()) {
     const token = await store.token(a.id);
     const result = token ? usage.get(token) : { error: 'token missing: remove and add the account again' };
@@ -470,7 +470,7 @@ async function usageTooltip(store, usage, activeToken, activeAccount) {
   const readAt = usage.get(activeToken ?? DEFAULT_KEY)?.readAt;
   const hourly =
     waitsFor !== undefined
-      ? `waits for the wake ${formatDayTime(waitsFor, now)}, since a read now would start its session`
+      ? `this hour waits for the wake ${formatDayTime(waitsFor, now)}, which reads it too`
       : 'at the start of every hour';
   const activeRead = readAt
     ? `Active account read ${formatDayTime(readAt, now)} (${hourly})`

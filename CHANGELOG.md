@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1 — 2026-12-01
+
+### Changed
+
+- The hourly read of an active token runs at the start of every hour again, and is skipped only in an hour that has a wake time (whose turn reads the usage too). Before, it waited whenever a wake time was less than 5 hours away. In other hours it now starts the session window if none is running, even before a wake time.
+
 ## 0.6.0 — 2026-11-30
 
 ### Added

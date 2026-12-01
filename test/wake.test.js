@@ -10,7 +10,7 @@ const {
   CLAIM_STALE_MS,
   parseWakeTimes,
   dueWakeSlot,
-  upcomingWake,
+  wakeInHour,
   claimWake,
   holdWake,
   finishWake,
@@ -52,14 +52,15 @@ test('dueWakeSlot catches a time just before midnight after midnight too', () =>
   assert.equal(dueWakeSlot(times, new Date(2026, 11, 2, 0, 50).getTime()), undefined);
 });
 
-test('upcomingWake gives the next wake time within one session window', () => {
-  const times = parseWakeTimes(['06:30', '11:20']);
-  assert.equal(upcomingWake(times, at(1, 30)), at(6, 30));
-  assert.equal(upcomingWake(times, at(6, 29)), at(6, 30));
-  assert.equal(upcomingWake(times, at(1, 29)), undefined);
-  assert.equal(upcomingWake(times, at(6, 30)), at(11, 20));
-  assert.equal(upcomingWake(parseWakeTimes(['00:30']), at(22, 0)), new Date(2026, 11, 2, 0, 30).getTime());
-  assert.equal(upcomingWake([], at(5, 0)), undefined);
+test('wakeInHour gives a wake time within the clock hour, from its start', () => {
+  const times = parseWakeTimes(['06:00', '11:30', '23:45']);
+  assert.equal(wakeInHour(times, at(6, 0)), at(6, 0));
+  assert.equal(wakeInHour(times, at(11, 0)), at(11, 30));
+  assert.equal(wakeInHour(times, at(5, 0)), undefined, 'a wake time in the next hour does not count');
+  assert.equal(wakeInHour(times, at(7, 0)), undefined, 'nor one in the hour before');
+  assert.equal(wakeInHour(times, at(23, 0)), at(23, 45));
+  assert.equal(wakeInHour(parseWakeTimes(['00:00']), at(23, 0)), undefined, "tomorrow's 00:00 is the next hour");
+  assert.equal(wakeInHour([], at(6, 0)), undefined);
 });
 
 function withDir(run) {
