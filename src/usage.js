@@ -216,11 +216,22 @@ function formatLimit(window, now) {
   return colored(`**Limit reached**${resets ? ` · resets ${escapeMarkdown(resets)}` : ''}`, 'red');
 }
 
+// The order accounts are listed in, the same in the tooltip and the switch
+// menu: the active account first (even at its limit or expired), then the other
+// accounts, then those at their limit or whose token expired; each group keeps
+// its order. rows: [{ active, expired, result }], result being a cached read
+// ({ usage } or { error }) or undefined.
+function orderAccounts(rows) {
+  const atLimit = ({ result }) => Boolean(result?.usage && limitWindow(result.usage));
+  const rank = (r) => (r.active ? 0 : r.expired || atLimit(r) ? 2 : 1);
+  return [0, 1, 2].flatMap((n) => rows.filter((r) => rank(r) === n));
+}
+
 // rows: [{ label, active, result }], where result is { usage } or { error }
 // or undefined while the first read is still running. An account at its limit
-// shows only that and when it resets, in red. The active account comes first,
-// in green even at its limit, then the other accounts, then those at their
-// limit, named in red; each group keeps its order. Needs a MarkdownString with
+// shows only that and when it resets, in red. Rows are listed by
+// orderAccounts: the active account in green even at its limit, those at their
+// limit named in red. Needs a MarkdownString with
 // supportHtml for the colours. A row with a switchLink (a command: URI) gets a
 // Switch link after its name, unless it is the active account or at its limit
 // (switching to it would get nothing done). A row with no result and a
@@ -231,10 +242,8 @@ function formatLimit(window, now) {
 // Switch link.
 function usageMarkdown(rows, now = Date.now()) {
   const limitOf = ({ result }) => (result?.usage ? limitWindow(result.usage) : undefined);
-  const rank = (r) => (r.active ? 0 : limitOf(r) || r.expired ? 2 : 1);
-  const ordered = [0, 1, 2].flatMap((n) => rows.filter((r) => rank(r) === n));
   const blocks = [];
-  for (const row of ordered) {
+  for (const row of orderAccounts(rows)) {
     const { label, active, result, switchLink, expired, renewLink } = row;
     const limit = expired ? undefined : limitOf(row);
     const name = `${active ? '$(check) ' : '$(account) '}**${escapeMarkdown(label)}**`;
@@ -267,6 +276,7 @@ module.exports = {
   RECENT_READ_MS,
   hourStart,
   isUsageDue,
+  orderAccounts,
   usageSummary,
   usageMarkdown,
 };

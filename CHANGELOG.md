@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.3 — 2026-12-09
+
+### Changed
+
+- The account menu lists the accounts in the same order as the tooltip: the active account first, then the others, then those at their limit or with an expired token. Before, it kept the order they were saved in.
+
 ## 0.6.2 — 2026-12-08
 
 ### Changed

@@ -13,6 +13,7 @@ const {
   hourStart,
   RECENT_READ_MS,
   isUsageDue,
+  orderAccounts,
   usageSummary,
   usageMarkdown,
 } = require('../src/usage');
@@ -287,6 +288,23 @@ test('usageMarkdown ranks an expired account with those at their limit', () => {
       { label: 'C', active: false, result: ok },
     ]),
     ['C', 'A', 'B'],
+  );
+});
+
+test('orderAccounts lists the active account, then the others, then those at their limit or expired', () => {
+  const full = { usage: [{ name: 'Current week', percent: 100 }] };
+  const ok = { usage: WINDOWS.slice(0, 1) };
+  const names = (rows) => orderAccounts(rows).map((r) => r.name);
+  assert.deepEqual(
+    names([
+      { name: 'A', expired: true },
+      { name: 'B', result: full },
+      { name: 'C', result: ok },
+      { name: 'D', active: true, expired: true },
+      { name: 'E', result: { error: 'timed out' } },
+      { name: 'F' },
+    ]),
+    ['D', 'C', 'E', 'F', 'A', 'B'],
   );
 });
 

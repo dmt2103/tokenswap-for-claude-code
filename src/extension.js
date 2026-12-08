@@ -11,7 +11,16 @@ const {
   validateEmail,
   validateToken,
 } = require('./accounts');
-const { RECENT_READ_MS, fetchTurnUsage, fetchUsage, hourStart, isUsageDue, usageMarkdown, usageSummary } = require('./usage');
+const {
+  RECENT_READ_MS,
+  fetchTurnUsage,
+  fetchUsage,
+  hourStart,
+  isUsageDue,
+  orderAccounts,
+  usageMarkdown,
+  usageSummary,
+} = require('./usage');
 const { formatDay, formatDayTime } = require('./time');
 const {
   WAKE_RETRY_MS,
@@ -542,7 +551,10 @@ async function confirmReplacingUnsaved() {
   return choice === 'Switch anyway';
 }
 
-// usageKey: the cache key of an item's account, whose usage the menu shows.
+// Returns { accountItems, actionItems }: the accounts (saved ones and the
+// /login account), listed by orderAccounts as in the tooltip, then a separator
+// and the actions. An account item has active and expired for that order, and
+// usageKey: the cache key of its account, whose usage the menu shows.
 function buildSwitchItems(accounts, defaultLabel, active, hasToken, tokens, usage) {
   const mark = (on, icon) => (on ? '$(check)' : icon);
   const now = Date.now();
@@ -553,6 +565,7 @@ function buildSwitchItems(accounts, defaultLabel, active, hasToken, tokens, usag
       return {
         label: `$(warning) ${displayName(a)}`,
         description: 'token expired · pick to renew',
+        expired,
         isAction: true,
         run: (store) => renewFlow(store, usage, a.id),
       };
@@ -560,6 +573,8 @@ function buildSwitchItems(accounts, defaultLabel, active, hasToken, tokens, usag
     return {
       label: `${mark(isActive, '$(account)')} ${displayName(a)}`,
       description: isActive ? (expired ? 'active · token expired' : 'active') : undefined,
+      active: isActive,
+      expired,
       switches: !isActive,
       usageKey: expired ? undefined : tokens.get(a.id), // an expired token is never read
       run: (store) => switchToSaved(store, a),
@@ -568,54 +583,61 @@ function buildSwitchItems(accounts, defaultLabel, active, hasToken, tokens, usag
   items.push({
     label: `${mark(!hasToken, '$(home)')} ${defaultLabel}`,
     description: 'the account signed in with /login',
+    active: !hasToken,
     switches: hasToken,
     usageKey: DEFAULT_KEY,
     run: () => switchTo(undefined, defaultLabel),
   });
-  items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
-  items.push({ label: '$(add) Add account…', isAction: true, run: (store) => addFlow(store, usage) });
+  const actions = [{ label: '', kind: vscode.QuickPickItemKind.Separator }];
+  actions.push({ label: '$(add) Add account…', isAction: true, run: (store) => addFlow(store, usage) });
   if (accounts.length > 0) {
-    items.push({ label: '$(refresh) Renew token…', isAction: true, run: (store) => renewFlow(store, usage) });
+    actions.push({ label: '$(refresh) Renew token…', isAction: true, run: (store) => renewFlow(store, usage) });
   }
-  if (accounts.length > 0) items.push({ label: '$(trash) Remove account…', isAction: true, run: removeFlow });
+  if (accounts.length > 0) actions.push({ label: '$(trash) Remove account…', isAction: true, run: removeFlow });
   const times = wakeTimes();
-  items.push({
+  actions.push({
     label: '$(clock) Wake times…',
     description: times.length > 0 ? formatWakeTimes(times) : 'off',
     isAction: true,
     run: wakeTimesFlow,
   });
-  return items;
+  return { accountItems: items, actionItems: actions };
 }
 
 // Opening the menu is what reads every account (saved ones whose token has not
 // expired, an unsaved token in the setting and the /login account): it shows at
 // once with each account's last usage, reads every one not read in the last
 // RECENT_READ_MS, and updates the items as each result comes in until it is
-// closed. Reads it started go on after it closes.
+// closed, ordering them again (an account that reaches its limit moves down,
+// as in the tooltip). Reads it started go on after it closes.
 async function pickAndSwitch(store, usage) {
   const { token, account } = await currentAccount(store);
   const accounts = store.list();
   const tokens = new Map(await Promise.all(accounts.map(async (a) => [a.id, await store.token(a.id)])));
-  const items = buildSwitchItems(accounts, store.defaultLabel(), account, Boolean(token), tokens, usage);
+  const { accountItems, actionItems } = buildSwitchItems(accounts, store.defaultLabel(), account, Boolean(token), tokens, usage);
   const known = await usage.knownTokens(store);
   const withUsage = showUsage();
-  const setDetails = () => {
-    if (!withUsage) return;
-    for (const item of items) if (item.usageKey !== undefined) item.detail = usageSummary(usage.get(item.usageKey));
+  // Each account's last read, shown under its name and used for the order.
+  const listed = () => {
+    if (withUsage) {
+      for (const item of accountItems) {
+        if (item.usageKey === undefined) continue;
+        item.result = usage.get(item.usageKey);
+        item.detail = usageSummary(item.result);
+      }
+    }
+    return [...orderAccounts(accountItems), ...actionItems];
   };
-  setDetails();
 
   const picker = vscode.window.createQuickPick();
   picker.placeholder = 'Switch the Claude Code account';
-  picker.items = items;
+  picker.items = listed();
   let open = true;
   // Setting items again resets the highlighted one, so it is put back.
   const update = () => {
     if (!open) return;
     const highlighted = picker.activeItems[0];
-    setDetails();
-    picker.items = items;
+    picker.items = listed();
     if (highlighted) picker.activeItems = [highlighted];
   };
   const stopResults = usage.onResult(update);
