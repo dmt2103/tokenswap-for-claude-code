@@ -11,6 +11,7 @@ const {
   escapeMarkdown,
   formatWindow,
   hourStart,
+  RECENT_READ_MS,
   isUsageDue,
   usageSummary,
   usageMarkdown,
@@ -297,19 +298,19 @@ test('hourStart is the local start of the clock hour', () => {
   assert.equal(hourStart(at(23, 59, 59)), at(23));
 });
 
-test('isUsageDue is true when forced, never read, read before this hour began, or failed', () => {
+test('isUsageDue is true when never read, older than maxAge, or failed a while ago', () => {
   const at = (h, m = 0, sec = 0) => new Date(2026, 10, 29, h, m, sec).getTime();
   const read = (readAt) => ({ usage: [], readAt });
-  assert.equal(isUsageDue(undefined, at(10, 30), false), true, 'never read');
-  assert.equal(isUsageDue(read(at(10, 30)), at(10, 30), true), true, 'forced');
-  assert.equal(isUsageDue(read(at(10)), at(10, 59, 59), false), false, 'read on the mark');
-  assert.equal(isUsageDue(read(at(10, 5)), at(10, 50), false), false, 'same hour');
-  assert.equal(isUsageDue(read(at(9, 59, 59)), at(10, 0, 1), false), true, 'read just before the mark');
-  assert.equal(isUsageDue(read(at(10, 50)), at(11, 0, 1), false), true, 'ten minutes old but from the last hour');
-  assert.equal(isUsageDue(read(at(7, 15)), at(10, 20), false), true, 'missed marks');
-  assert.equal(isUsageDue({ error: 'timed out', readAt: at(10, 5) }, at(10, 6), false), false, 'a failed read waits a little');
-  assert.equal(isUsageDue({ error: 'timed out', readAt: at(10, 5) }, at(10, 10), false), true, 'then is tried again');
-  assert.equal(isUsageDue({ error: 'timed out', readAt: at(10, 58) }, at(11, 0, 1), false), true, 'and at the next hour');
+  const failed = (readAt) => ({ error: 'timed out', readAt });
+  assert.equal(isUsageDue(undefined, at(10, 30)), true, 'never read');
+  assert.equal(isUsageDue(read(at(7, 15)), at(10, 20)), false, 'a read that worked is kept, however old');
+  assert.equal(isUsageDue(read(at(9, 59, 59)), at(10, 0, 1)), false, 'no hourly mark');
+  assert.equal(isUsageDue(failed(at(10, 5)), at(10, 6)), false, 'a failed read waits a little');
+  assert.equal(isUsageDue(failed(at(10, 5)), at(10, 10)), true, 'then is tried again');
+  assert.equal(isUsageDue(read(at(10, 5)), at(10, 5, 30), RECENT_READ_MS), false, 'the menu skips a read in the last minute');
+  assert.equal(isUsageDue(read(at(10, 5)), at(10, 6)), false);
+  assert.equal(isUsageDue(read(at(10, 5)), at(10, 6), RECENT_READ_MS), true, 'and reads one a minute old');
+  assert.equal(isUsageDue(failed(at(10, 5)), at(10, 6), RECENT_READ_MS), true, 'a failed read too, without the 5 minutes');
 });
 
 test('usageSummary sums up a cached result for the switch menu', () => {

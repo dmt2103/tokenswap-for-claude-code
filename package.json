@@ -2,7 +2,7 @@
   "name": "tokenswap-for-claude-code",
   "displayName": "TokenSwap for Claude Code",
   "description": "Switch the Claude Code account in VS Code, Cursor or Antigravity with one click, using long-lived tokens from claude setup-token, and see each account's plan usage.",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "publisher": "dmt2103",
   "license": "MIT",
   "repository": {
@@ -95,7 +95,7 @@
         "claudeAccounts.showUsage": {
           "type": "boolean",
           "default": true,
-          "description": "Show the plan usage of every account (saved ones and the /login account) when hovering over the status bar item. The active account and the /login account are read when the window opens, then at the start of every hour while the window has focus, and when the window gets focus again after missing one (a read that failed is tried again then too, at least 5 minutes later); other saved accounts are read only when you open the account menu or click Refresh. It is read through the Claude Code CLI: `claude -p /usage` for the /login account (no model request), and one tiny Haiku turn for each saved account, which uses a little of that account's quota."
+          "description": "Show the plan usage of every account (saved ones and the /login account) when hovering over the status bar item. There is no timed read: the active account and the /login account are read when the window opens and when the active account changes; every account is read again each time you open the account menu (unless read in the last minute) or click Refresh. A read that failed is tried again on the next of these, at least 5 minutes later. It is read through the Claude Code CLI: `claude -p /usage` for the /login account (no model request), and one tiny Haiku turn for each saved account, which uses a little of that account's quota."
         },
         "claudeAccounts.wakeTimes": {
           "type": "array",
@@ -107,7 +107,7 @@
           "uniqueItems": true,
           "default": [],
           "scope": "machine",
-          "markdownDescription": "Times of day (local, `HH:MM`, 24-hour) at which every account (each saved account whose token has not expired, an unsaved token set in `claudeCode.environmentVariables`, and the /login account) gets one tiny Haiku turn, which starts that account's 5-hour session window then. For example `[\"06:30\", \"11:35\"]`: keep the times a few minutes more than 5 hours apart. Each turn uses about 870 input and 4 output tokens of that account's quota, and also reads its usage. The hourly read of an active token (a Haiku turn too) is skipped in an hour that has a wake time, since that turn reads the usage; in other hours it runs, and starts the window early if none is running. It is sent only while an editor window is open, once per time however many windows of this editor and profile are open. A time missed while the editor was closed or the machine asleep is sent within an hour after it, and not at all later. An account whose turn failed for a passing reason (offline, a timeout, a server error) is tried again every 2 minutes during that hour. Not synced by Settings Sync, so each machine has its own times."
+          "markdownDescription": "Times of day (local, `HH:MM`, 24-hour) at which every account (each saved account whose token has not expired, an unsaved token set in `claudeCode.environmentVariables`, and the /login account) gets one tiny Haiku turn, which starts that account's 5-hour session window then. For example `[\"06:30\", \"11:35\"]`: keep the times a few minutes more than 5 hours apart. Each turn uses about 870 input and 4 output tokens of that account's quota, and also reads its usage. The read of an active token when the window opens (a Haiku turn too) waits for a wake time later in the same clock hour, since that turn reads the usage; otherwise it runs, and starts the window early if none is running. It is sent only while an editor window is open, once per time however many windows of this editor and profile are open. A time missed while the editor was closed or the machine asleep is sent within an hour after it, and not at all later. An account whose turn failed for a passing reason (offline, a timeout, a server error) is tried again every 2 minutes during that hour. Not synced by Settings Sync, so each machine has its own times."
         }
       }
     }

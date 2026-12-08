@@ -61,8 +61,8 @@ function dueWakeSlot(times, now) {
 }
 
 // The first wake time (ms) in the clock hour that begins at `hourStart` (local
-// ms, see usage.js), or undefined: an hourly read at that hour is left to the
-// wake turn, which reads the usage too.
+// ms, see usage.js), or undefined: a read of the active token before it is left
+// to the wake turn, which reads the usage too.
 function wakeInHour(times, hourStart) {
   return slotsOn(times, hourStart, 0).find((slot) => slot >= hourStart && slot < hourStart + HOUR_MS);
 }

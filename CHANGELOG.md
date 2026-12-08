@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.2 — 2026-12-08
+
+### Changed
+
+- Usage is no longer read on a timer. The hourly read of the active and `/login` accounts, and its catch-up when the window gets focus, are gone: they are read once when the window opens and when the active account changes.
+- Opening the account menu reads every account each time (the active one and the `/login` account too), skipping only one read in the last minute. Before, it read only the other saved accounts, once per clock hour.
+- The active token's read when the window opens waits only for a wake time still to come in that hour.
+
 ## 0.6.1 — 2026-12-01
 
 ### Changed

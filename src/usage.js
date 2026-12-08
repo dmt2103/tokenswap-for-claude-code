@@ -171,19 +171,21 @@ function hourStart(ms) {
 }
 
 // Whether a token's usage should be read now, from its cached result
-// ({ usage | error, readAt }, undefined if never read): when forced, never
-// read, last read before this clock hour began, or when the last read failed
-// at least FAILED_RETRY_MS ago (it may have been a passing timeout or a moment
-// offline; waiting a little keeps a lasting failure, such as no /login, from
-// starting the CLI on every focus). The active and /login accounts are read
-// each hour; the switch menu uses the same rule, so opening it twice in one
-// hour reads nothing more.
+// ({ usage | error, readAt }, undefined if never read): never read, read at
+// least maxAge ago, or a read that failed at least FAILED_RETRY_MS ago (it may
+// have been a passing timeout or a moment offline; waiting a little keeps a
+// lasting failure, such as no /login, from starting the CLI every time).
+// Without maxAge a read that worked is kept until asked for again (the switch
+// menu or Refresh); the menu passes RECENT_READ_MS, so opening it twice in a
+// row reads nothing more.
 const FAILED_RETRY_MS = 5 * 60 * 1000;
+const RECENT_READ_MS = 60 * 1000;
 
-function isUsageDue(result, now, force) {
-  if (force || !result) return true;
-  if (result.error !== undefined && now - result.readAt >= FAILED_RETRY_MS) return true;
-  return result.readAt < hourStart(now);
+function isUsageDue(result, now, maxAge = Infinity) {
+  if (!result) return true;
+  const age = now - result.readAt;
+  if (result.error !== undefined) return age >= Math.min(FAILED_RETRY_MS, maxAge);
+  return age >= maxAge;
 }
 
 // "Current session" -> "session", for the short summary of a menu item.
@@ -262,6 +264,7 @@ module.exports = {
   fetchTurnUsage,
   escapeMarkdown,
   formatWindow,
+  RECENT_READ_MS,
   hourStart,
   isUsageDue,
   usageSummary,
